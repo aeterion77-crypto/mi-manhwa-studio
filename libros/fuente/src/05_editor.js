@@ -26,12 +26,13 @@ VIEWS.cap = () => {
           ${tb('fmtBlock', '❝', 'Cita', 'data-v="blockquote"')}${tb('fmt', '•', 'Lista', 'data-v="insertUnorderedList"')}${tb('fmt', '1.', 'Lista numerada', 'data-v="insertOrderedList"')}${tb('edCenter', '≡', 'Centrar párrafo')}${tb('edSep', '✦', 'Separador de escena')}<span class="tsep"></span>
           ${tb('edFootnote', '¹', 'Nota al pie')}${tb('edImage', '🖼', 'Imagen')}${tb('edLink', '🔗', 'Enlace')}${tb('edTable', '▦', 'Tabla')}${tb('fmt', '⌫', 'Quitar formato', 'data-v="removeFormat"')}<span class="tsep"></span>
           ${tb('fmt', '↶', 'Deshacer', 'data-v="undo"')}${tb('fmt', '↷', 'Rehacer', 'data-v="redo"')}${tb('edDictate', '🎙️', 'Dictar con tu voz')}
-          <span class="grow"></span><button class="sm pri" data-a="edAI">🤖 Claude</button>
+          <span class="grow"></span><button class="sm" data-a="cbFocus" title="Escribe los cambios que quieres y Claude trabaja sobre tu texto">✏️ Cambios</button><button class="sm pri" data-a="edAI">🤖 Claude</button>
         </div>
         <div class="paper ${esc(es.paper || 'oscuro')}" id="paper">
           <input class="edtitle" ${bindAttr(c, 'title')} data-onchange="edTitleCh" value="${esc(c.title)}" placeholder="Título del capítulo">
           <input class="edsub" ${bindAttr(c, 'subtitle')} value="${esc(c.subtitle || '')}" placeholder="Subtítulo o epígrafe (opcional)">
           <div id="ed" class="page" contenteditable="true" spellcheck="true" lang="${esc(b.meta?.language || 'es')}" style="font-family:'${esc(es.font || 'Literata')}',Georgia,serif;font-size:${es.size || 19}px;max-width:${es.width || 720}px" data-ph="Empieza a escribir… o pide a Claude un borrador con el botón 🤖 de arriba.">${c.html || ''}</div>
+          ${cambiosHTML(c)}
         </div>
       </div>
       <aside class="edside" id="edSide">
@@ -43,7 +44,7 @@ VIEWS.cap = () => {
 AFTER.cap = () => {
   const b = cur(); const c = chapterById(b, Route.a); if (!c) return;
   ED = { b, c, range: null, lastWords: c.words || wordsOfHtml(c.html), snapAt: Date.now(), dirty: false, startHtml: c.html };
-  const ed = edEl(); try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { } if (!ed.innerHTML.trim()) ed.innerHTML = '<p><br></p>'; hydrateFiles(ed); edCount(); edTab(S.settings.edTab || 'cerebro');
+  cambiosAfter(); const ed = edEl(); try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { } if (!ed.innerHTML.trim()) ed.innerHTML = '<p><br></p>'; hydrateFiles(ed); edCount(); edTab(S.settings.edTab || 'cerebro');
   if (S.settings.editor?.side === false) $('.edwrap')?.classList.add('noside');
   ed.addEventListener('input', () => { ED.dirty = true; edSaveSoon(); edCountSoon(); });
   ed.addEventListener('keyup', edRemember); ed.addEventListener('mouseup', edRemember);
@@ -209,7 +210,7 @@ ACT.edAI = async () => {
   const hasText = (c.words || 0) > 20;
   const opts = [
     ...(sel ? ED_AI.map(([k, l]) => ({ label: `${l} <span class="tiny dim">(lo seleccionado)</span>`, value: 'sel:' + k })) : []),
-    ...(!sel && hasText ? [{ label: '✨ Mejorar todo el capítulo', value: 'all:mejorar' }, { label: '✅ Corregir ortografía de todo el capítulo (te muestro cada cambio)', value: 'proof' }] : []),
+    ...(!sel && hasText ? [{ label: '✏️ Pedir cambios con mis palabras (trabaja sobre tu texto)', value: 'cambios' }, { label: '✨ Mejorar todo el capítulo', value: 'all:mejorar' }, { label: '✅ Corregir ortografía de todo el capítulo (te muestro cada cambio)', value: 'proof' }] : []),
     { label: hasText ? '✍️ Continuar escribiendo desde donde va' : '✍️ Escribir el borrador de este capítulo', value: hasText ? 'continue' : 'draft' },
     ...(hasText ? [{ label: '🔁 Reescribir el capítulo completo desde la sinopsis y materiales', value: 'draft' }] : []),
     { label: '💡 Consejos para este capítulo (con su cerebro)', value: 'advice' },
@@ -218,6 +219,7 @@ ACT.edAI = async () => {
   ];
   const v = await choiceBox('🤖 ¿Qué hago con Claude?', sel ? `Seleccionaste ${plural(countWords(sel), 'palabra', 'palabras')}.` : 'Tip: selecciona un párrafo para mejorarlo, acortarlo, corregirlo…', opts);
   if (!v) return;
+  if (v === 'cambios') return ACT.cbFocus();
   if (v === 'proof') return proofChapter(b, c);
   if (v === 'advice') return ACT.brAdvice({ dataset: { c: c.id } });
   if (v === 'research') return ACT.brResearch({ dataset: { c: c.id } });
