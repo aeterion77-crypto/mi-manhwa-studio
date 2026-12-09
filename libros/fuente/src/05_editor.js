@@ -35,7 +35,7 @@ VIEWS.cap = () => {
         </div>
       </div>
       <aside class="edside" id="edSide">
-        <div class="tabs" style="margin-bottom:10px"><button class="tab sm on" data-a="edTab" data-t="notas">📝 Notas</button><button class="tab sm" data-a="edTab" data-t="mat">🗃️ Materiales</button><button class="tab sm" data-a="edTab" data-t="fichas">🧩 Fichas</button></div>
+        <div class="tabs" style="margin-bottom:10px"><button class="tab sm on" data-a="edTab" data-t="cerebro">🧠 Cerebro</button><button class="tab sm" data-a="edTab" data-t="notas">📝 Notas</button><button class="tab sm" data-a="edTab" data-t="mat">🗃️ Materiales</button><button class="tab sm" data-a="edTab" data-t="fichas">🧩 Fichas</button></div>
         <div id="edTabBody"></div>
       </aside>
     </div>`;
@@ -43,7 +43,7 @@ VIEWS.cap = () => {
 AFTER.cap = () => {
   const b = cur(); const c = chapterById(b, Route.a); if (!c) return;
   ED = { b, c, range: null, lastWords: c.words || wordsOfHtml(c.html), snapAt: Date.now(), dirty: false, startHtml: c.html };
-  const ed = edEl(); try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { } if (!ed.innerHTML.trim()) ed.innerHTML = '<p><br></p>'; hydrateFiles(ed); edCount(); edTab('notas');
+  const ed = edEl(); try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { } if (!ed.innerHTML.trim()) ed.innerHTML = '<p><br></p>'; hydrateFiles(ed); edCount(); edTab(S.settings.edTab || 'cerebro');
   if (S.settings.editor?.side === false) $('.edwrap')?.classList.add('noside');
   ed.addEventListener('input', () => { ED.dirty = true; edSaveSoon(); edCountSoon(); });
   ed.addEventListener('keyup', edRemember); ed.addEventListener('mouseup', edRemember);
@@ -132,10 +132,11 @@ ACT.edDictate = el => {
 ACT.edFocus = () => { document.body.classList.toggle('focus'); if (document.body.classList.contains('focus')) toast('Modo enfoque: toca 🎯 otra vez para salir'); };
 ACT.edSide = () => { const w = $('.edwrap'); w.classList.toggle('noside'); S.settings.editor = { ...(S.settings.editor || {}), side: !w.classList.contains('noside') }; saveSettings(); };
 ACT.edListen = () => { edSaveNow(); go(blink(ED.b, 'lector', ED.c.id)); };
-ACT.edTab = el => edTab(el.dataset.t);
+ACT.edTab = el => { S.settings.edTab = el.dataset.t; saveSettings(); edTab(el.dataset.t); };
 function edTab(t) {
   const b = ED.b, c = ED.c; const box = $('#edTabBody'); if (!box) return;
   $$('.edside .tab').forEach(x => x.classList.toggle('on', x.dataset.t === t));
+  if (t === 'cerebro') return edBrainTab(box, b, c);
   if (t === 'notas') box.innerHTML = `<label class="f">Sinopsis del capítulo<textarea ${bindAttr(c, 'synopsis')} placeholder="De qué trata este capítulo en 2-4 líneas. Claude la usa para escribir y revisar.">${esc(c.synopsis || '')}</textarea></label>
     <label class="f">Notas para ti (no se exportan)<textarea ${bindAttr(c, 'notes')} style="min-height:200px" placeholder="Ideas, pendientes, datos por verificar…">${esc(c.notes || '')}</textarea></label>
     <label class="f">Meta de palabras<input type="number" min="0" step="100" ${bindAttr(c, 'goal', { num: true })} value="${c.goal || ''}"></label>
@@ -211,11 +212,15 @@ ACT.edAI = async () => {
     ...(!sel && hasText ? [{ label: '✨ Mejorar todo el capítulo', value: 'all:mejorar' }, { label: '✅ Corregir ortografía de todo el capítulo (te muestro cada cambio)', value: 'proof' }] : []),
     { label: hasText ? '✍️ Continuar escribiendo desde donde va' : '✍️ Escribir el borrador de este capítulo', value: hasText ? 'continue' : 'draft' },
     ...(hasText ? [{ label: '🔁 Reescribir el capítulo completo desde la sinopsis y materiales', value: 'draft' }] : []),
+    { label: '💡 Consejos para este capítulo (con su cerebro)', value: 'advice' },
+    { label: '🔎 Investigar algo en internet para este capítulo', value: 'research' },
     { label: '💬 Pedirle algo con tus palabras', value: 'free' },
   ];
   const v = await choiceBox('🤖 ¿Qué hago con Claude?', sel ? `Seleccionaste ${plural(countWords(sel), 'palabra', 'palabras')}.` : 'Tip: selecciona un párrafo para mejorarlo, acortarlo, corregirlo…', opts);
   if (!v) return;
   if (v === 'proof') return proofChapter(b, c);
+  if (v === 'advice') return ACT.brAdvice({ dataset: { c: c.id } });
+  if (v === 'research') return ACT.brResearch({ dataset: { c: c.id } });
   if (v === 'draft') return draftChapter(b, c);
   if (v === 'continue') return continueChapter(b, c);
   let instr, text = sel;

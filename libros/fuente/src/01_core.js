@@ -23,7 +23,7 @@ const plural = (n, a, b) => `${Number(n).toLocaleString('es-MX')} ${n === 1 ? a 
 const fmtN = n => Number(n || 0).toLocaleString('es-MX');
 const fmtBytes = b => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
 const today = () => new Date().toLocaleDateString('en-CA');
-function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+function debounce(fn, ms) { let t, last = null; const d = (...a) => { last = a; clearTimeout(t); t = setTimeout(() => { last = null; fn(...a); }, ms); }; d.flush = () => { if (last) { clearTimeout(t); const a = last; last = null; return fn(...a); } }; return d; }
 function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
 function downloadBlob(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
 const safeName = s => norm(s).replace(/\s+/g, '_').slice(0, 50) || 'libro';
@@ -196,32 +196,66 @@ async function loadLocal() {
   for (const [id, b] of await IDB.all('libros')) S.libros[id] = b;
   const st = await IDB.get('kv', 'settings'); if (st) S.settings = Object.assign(S.settings, st);
 }
-async function pullCloud() {
-  if (!S.user) return;
-  setSync('busy', 'Sincronizando…');
+function editingBook(id) {
+  if (Route.bid !== id) return false;
+  const a = document.activeElement; const inView = a && $('#view')?.contains(a) && (/INPUT|TEXTAREA|SELECT/.test(a.tagName) || a.isContentEditable);
+  return !!(inView || (typeof ED !== 'undefined' && ED?.dirty) || (typeof BR_EDIT !== 'undefined' && BR_EDIT.on) || $('.modal-bg'));
+}
+let pulling = false; const deferred = new Set();
+async function pullCloud({ quiet = false } = {}) {
+  if (!S.user || pulling) return; pulling = true;
+  if (!quiet) setSync('busy', 'Sincronizando…');
   try {
-    const { data, error } = await sb.from('libros').select('id,name,archived,deleted,data,updated_at');
+    const { data: heads, error } = await sb.from('libros').select('id,updated_at,deleted');
     if (error) throw error;
-    const cloudIds = new Set();
-    for (const row of data) {
-      cloudIds.add(row.id);
-      const local = S.libros[row.id]; const cloudT = new Date(row.updated_at).getTime();
-      if (row.deleted) { if (local) { delete S.libros[row.id]; await IDB.del('libros', row.id); } continue; }
-      if (!local || (local.updatedAt || 0) < cloudT) { S.libros[row.id] = row.data; await IDB.put('libros', row.id, row.data); }
-      else if ((local.updatedAt || 0) > cloudT) dirty.add(row.id);
+    const cloudIds = new Set(); const need = []; let changedCur = false;
+    for (const row of heads) {
+      cloudIds.add(row.id); const local = S.libros[row.id]; const cloudT = new Date(row.updated_at).getTime();
+      if (row.deleted) { if (local) { delete S.libros[row.id]; await IDB.del('libros', row.id); changedCur ||= Route.bid === row.id; } continue; }
+      if (!local || (local.updatedAt || 0) < cloudT - 5) need.push(row.id);
+      else if ((local.updatedAt || 0) > cloudT + 5) dirty.add(row.id);
+    }
+    if (need.length) {
+      const { data, error: e2 } = await sb.from('libros').select('id,data,updated_at').in('id', need); if (e2) throw e2;
+      for (const row of data) {
+        if (S.libros[row.id] && editingBook(row.id)) { deferred.add(row.id); continue; }
+        S.libros[row.id] = row.data; S.libros[row.id].updatedAt = Math.max(row.data.updatedAt || 0, new Date(row.updated_at).getTime()); await IDB.put('libros', row.id, S.libros[row.id]); deferred.delete(row.id);
+        if (Route.bid === row.id) changedCur = true;
+      }
     }
     for (const b of Object.values(S.libros)) {
       if (cloudIds.has(b.id)) continue;
-      if (b.sample && !b.sampleTouched && data.length) { delete S.libros[b.id]; await IDB.del('libros', b.id); continue; }
+      if (b.sample && !b.sampleTouched && heads.length) { delete S.libros[b.id]; await IDB.del('libros', b.id); continue; }
       dirty.add(b.id);
     }
-    const { data: st } = await sb.from('libro_settings').select('settings').maybeSingle();
-    if (st?.settings) { S.settings = Object.assign(S.settings, st.settings); await IDB.put('kv', 'settings', S.settings); }
-    else await importFromManhwa();
-    if (S.settings.cc?.token && typeof ccStartPolling === 'function') ccStartPolling();
-    if (dirty.size) await pushDirty(); else setSync('ok', 'Sincronizado');
-  } catch (e) { console.warn(e); setSync('err', 'No se pudo sincronizar'); }
+    if (!quiet) {
+      const { data: st } = await sb.from('libro_settings').select('settings').maybeSingle();
+      if (st?.settings) { S.settings = Object.assign(S.settings, st.settings); await IDB.put('kv', 'settings', S.settings); }
+      else await importFromManhwa();
+      if (S.settings.cc?.token && typeof ccStartPolling === 'function') ccStartPolling();
+    }
+    if (dirty.size) await pushDirty(); else setSync('ok', deferred.size ? 'Cambios de otro dispositivo en espera' : 'Sincronizado');
+    if (quiet && (need.length || changedCur)) { renderSide(); if (changedCur || Route.view === 'home') render(); if (need.length) toast('☁️ Se actualizó con cambios de tu otro dispositivo'); }
+  } catch (e) { console.warn(e); if (!quiet) setSync('err', 'No se pudo sincronizar'); }
+  finally { pulling = false; }
 }
+/* tiempo real: cuando otro dispositivo guarda, este se entera solo */
+let LIVE = null;
+function startLiveSync() {
+  if (!S.user || !sb || LIVE) return;
+  try {
+    LIVE = sb.channel('libros-' + S.user.id).on('postgres_changes', { event: '*', schema: 'public', table: 'libros_pulse', filter: 'user_id=eq.' + S.user.id }, p => {
+      const row = p.new || {}; const local = S.libros[row.libro_id];
+      if (local && row.updated_at && new Date(row.updated_at).getTime() <= (local.updatedAt || 0) + 5) return; // es mi propio guardado
+      pullSoon();
+    }).subscribe();
+  } catch (e) { console.warn(e); }
+}
+const pullSoon = debounce(() => pullCloud({ quiet: true }), 800);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) pullSoon(); });
+window.addEventListener('focus', () => { if (S.user) pullSoon(); });
+window.addEventListener('online', () => { if (S.user) { pushSoon(); pullSoon(); } });
+setInterval(() => { if (S.user && !document.hidden) { if (deferred.size && ![...deferred].some(editingBook)) deferred.clear(), pullCloud({ quiet: true }); else pullCloud({ quiet: true }); } }, 60000);
 // Primera vez: copia de tu Manhwa Studio el modo de Claude y la llave del puente de Claude Code
 async function importFromManhwa() {
   try {
@@ -245,8 +279,8 @@ async function initAuth() {
   S.session = data.session; S.user = data.session?.user || null;
   sb.auth.onAuthStateChange((ev, session) => {
     const was = S.user?.id; S.session = session; S.user = session?.user || null;
-    if (S.user && S.user.id !== was) pullCloud().then(() => { refreshKeyStatus(); render(); });
-    if (!S.user) { S.keyStatus = null; setSync('local', 'Solo en este dispositivo'); }
+    if (S.user && S.user.id !== was) pullCloud().then(() => { refreshKeyStatus(); startLiveSync(); render(); });
+    if (!S.user) { S.keyStatus = null; setSync('local', 'Solo en este dispositivo'); if (LIVE) { sb.removeChannel(LIVE); LIVE = null; } }
     renderSide();
   });
 }
@@ -311,20 +345,24 @@ async function deleteFile(b, id) {
 }
 /* texto extraído de cada material: se guarda aparte (puede ser muy largo) */
 async function setMatText(b, mat, text) {
-  text = String(text || ''); await IDB.put('texts', mat.id, text);
-  mat.chars = text.length; mat.words = countWords(text); mat.excerpt = text.replace(/\s+/g, ' ').slice(0, 420); mat.textPath = null; mat.textAt = Date.now(); touch(b);
+  text = String(text || ''); const at = Date.now(); await IDB.put('texts', mat.id, { t: text, at });
+  if (mat.textPath && S.user) { const old = mat.textPath; setTimeout(() => sb.storage.from(BUCKET).remove([old]).catch(() => { }), 20000); }
+  mat.chars = text.length; mat.words = countWords(text); mat.excerpt = text.replace(/\s+/g, ' ').slice(0, 420); mat.textPath = null; mat.textAt = at; touch(b);
 }
 async function getMatText(b, mat) {
   if (!mat) return '';
-  let t = await IDB.get('texts', mat.id).catch(() => null); if (t != null) return t;
-  if (mat.textPath && S.user) { try { const { data } = await sb.storage.from(BUCKET).download(mat.textPath); if (data) { t = await data.text(); await IDB.put('texts', mat.id, t).catch(() => { }); return t; } } catch (e) { } }
-  return '';
+  const c = await IDB.get('texts', mat.id).catch(() => null);
+  const txt = c == null ? null : typeof c === 'string' ? c : c.t; const at = c && typeof c === 'object' ? c.at : (mat.textAt || 0);
+  if (txt != null && (at >= (mat.textAt || 0) || !mat.textPath)) return txt;
+  if (mat.textPath && S.user) { try { const { data } = await sb.storage.from(BUCKET).download(mat.textPath); if (data) { const t = await data.text(); await IDB.put('texts', mat.id, { t, at: mat.textAt || 0 }).catch(() => { }); return t; } } catch (e) { } }
+  return txt ?? '';
 }
 async function uploadPendingTexts(b) {
   if (!b || !S.user) return;
   for (const mat of b.materials || []) {
     if (mat.textPath || !mat.chars) continue;
-    const t = await IDB.get('texts', mat.id).catch(() => null); if (t == null) continue;
+    const c = await IDB.get('texts', mat.id).catch(() => null); if (c == null) continue; const t = typeof c === 'string' ? c : c.t;
+    if (typeof c === 'object' && c.at && mat.textAt && c.at < mat.textAt) continue; // este dispositivo no tiene la versión nueva
     const path = `${S.user.id}/libros/${b.id}/txt_${mat.id}_${mat.textAt || 0}.txt`;
     const { error } = await sb.storage.from(BUCKET).upload(path, new Blob([t], { type: 'text/plain;charset=utf-8' }), { contentType: 'text/plain;charset=utf-8', upsert: true });
     if (!error) { mat.textPath = path; b.updatedAt = Date.now(); await IDB.put('libros', b.id, b); dirty.add(b.id); }
@@ -456,7 +494,8 @@ function renderSide() {
     h += n(blink(b, 'estructura'), '🗂️', 'Estructura', 'estructura');
     const cc = Route.view === 'cap' ? chapterById(b, Route.a) : null;
     if (cc) h += `<a class="nav on" style="margin-left:14px" data-a="go" data-to="${blink(b, 'cap', cc.id)}"><span class="ic">↳</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(chapterLabel(b, cc))}</span></a>`;
-    h += n(blink(b, 'ficha'), '🧠', 'Ficha y cerebro', 'ficha');
+    h += n(blink(b, 'cerebro'), '🧠', `Cerebro del libro${(() => { const w = brainWords(b); return w ? `<span class="tiny dim" style="margin-left:auto">${fmtN(w)}</span>` : ''; })()}`, 'cerebro');
+    h += n(blink(b, 'ficha'), '📖', 'Ficha del libro', 'ficha');
     h += n(blink(b, 'materiales'), '🗃️', `Materiales <span class="tiny dim" style="margin-left:auto">${(b.materials || []).length}</span>`, 'materiales');
     h += n(blink(b, 'claude'), '🤖', 'Asistente Claude', 'claude');
     h += n(blink(b, 'fichas'), '🧩', 'Fichas y glosario', 'fichas');

@@ -4,6 +4,9 @@
    coherencia, contraportada, títulos, “¿qué falta?”
    ===================================================================== */
 const AI_TOOLS = [
+  ['acomodar', '🪄', 'Acomodar mi base', 'Sube o pega lo que ya tienes y Claude lo reparte: ficha, cerebro, capítulos y el cerebro de cada uno.'],
+  ['advice', '💡', 'Consejos para el libro', 'Con todo tu cerebro y materiales: qué falta, qué mejorar y el siguiente paso.'],
+  ['research', '🔎', 'Investigar en internet', 'Claude busca y lee fuentes; el informe con links queda en el cerebro.'],
   ['outline', '🗂️', 'Crear la estructura', 'Índice completo con partes, capítulos y sinopsis, a partir de tu ficha y tus materiales.'],
   ['batch', '✍️', 'Escribir capítulos vacíos', 'Claude redacta uno por uno los capítulos que aún no tienen texto.'],
   ['gaps', '🔍', '¿Qué le falta al libro?', 'Compara tus materiales con lo escrito: temas sin cubrir, capítulos flojos, datos por verificar.'],
@@ -49,7 +52,7 @@ ACT.chatNote = async el => { const b = cur(); const t = chatText(el); const m = 
 ACT.chatIdea = el => { const b = cur(); (b.ideas ||= []).unshift({ id: uid('i_'), text: chatText(el).slice(0, 4000), done: false, at: Date.now() }); touch(b); toast('Guardado en Ideas ✔', 'ok'); };
 
 /* ---------------- herramientas grandes ---------------- */
-ACT.aiTool = el => { const k = el.dataset.k; ({ outline: () => ACT.aiOutline(el), batch: aiBatch, gaps: () => aiReport('gaps'), coherence: () => aiReport('coherence'), blurb: () => aiReport('blurb'), titles: () => aiReport('titles') })[k]?.(); };
+ACT.aiTool = el => { const k = el.dataset.k; ({ acomodar: () => ACT.acomodarOpen(), advice: () => ACT.brAdvice({ dataset: { c: '' } }), research: () => ACT.brResearch({ dataset: { c: '' } }), outline: () => ACT.aiOutline(el), batch: aiBatch, gaps: () => aiReport('gaps'), coherence: () => aiReport('coherence'), blurb: () => aiReport('blurb'), titles: () => aiReport('titles') })[k]?.(); };
 ACT.aiOutline = async el => {
   const b = cur(); const has = b.chapters.some(c => (c.words || 0) > 30);
   const how = await promptBox('Estructura con Claude', '', { multiline: true, label: 'Opcional: cuántos capítulos, partes, enfoque (ej. “12 capítulos en 3 partes, de lo básico a lo avanzado”). Usará tu ficha y materiales.', ok: 'Crear estructura' });

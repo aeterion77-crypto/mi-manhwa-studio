@@ -13,7 +13,7 @@ VIEWS.home = () => {
   const arch = all.filter(b => b.archived).length;
   const totalW = all.reduce((a, b) => a + bookWords(b), 0);
   return `<div class="head"><div><h1>📚 Mis libros</h1><p class="muted">${plural(all.length, 'libro', 'libros')} · ${fmtN(totalW)} palabras escritas en total</p></div>
-    <div class="row">${arch ? `<button class="sm" data-a="toggleArch">${S.showArchived ? '← Ver activos' : `🗄️ Archivados (${arch})`}</button>` : ''}<button data-a="importMs">📥 Importar manuscrito</button><button class="pri" data-a="newBook">＋ Nuevo libro</button></div></div>
+    <div class="row">${arch ? `<button class="sm" data-a="toggleArch">${S.showArchived ? '← Ver activos' : `🗄️ Archivados (${arch})`}</button>` : ''}<button data-a="importMs">📥 Importar manuscrito</button><button data-a="acomodarOpen">🪄 Acomodar mi base con Claude</button><button class="pri" data-a="newBook">＋ Nuevo libro</button></div></div>
     ${!S.user ? `<div class="alert info small" style="margin-bottom:16px;display:block">💾 Estás en modo local. <a data-a="go" data-to="#/config" style="cursor:pointer">Entra con tu cuenta del Manhwa Studio</a> para guardar en la nube y usar tus llaves de Claude.</div>` : ''}
     <div class="bcards">
       ${S.showArchived ? '' : `<div class="newcard" data-a="newBook"><div class="plus">＋</div><div>Nuevo libro</div><div class="tiny dim" style="font-weight:500">Novela, no ficción, manual, tesis…</div></div>`}

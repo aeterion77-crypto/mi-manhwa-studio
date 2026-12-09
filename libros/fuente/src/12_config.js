@@ -31,6 +31,12 @@ VIEWS.config = () => {
       </div>
     </div>
     <div class="col">
+      <div class="panelbox"><h2>🎙️ Voz a texto (videos y audios)</h2>
+        <p class="small muted" style="margin-top:0">Cuando un video no trae subtítulos, o subes un audio o video, saco lo que dicen con Whisper.</p>
+        <label class="f">¿Con qué?<select data-change="asrEngine"><option value="local" ${asrConf().engine !== 'fal' ? 'selected' : ''}>En tu navegador — gratis</option><option value="fal" ${asrConf().engine === 'fal' ? 'selected' : ''}>Fal.ai — más rápido (usa tu saldo de Fal)</option></select></label>
+        <label class="f">Calidad (en tu navegador)<select data-change="asrModel">${Object.entries(ASR_MODELS).map(([k, v]) => `<option value="${k}" ${asrConf().model === k ? 'selected' : ''}>${esc(v[1])}</option>`).join('')}</select></label>
+        <span class="tiny dim">La primera vez baja el modelo (queda guardado). En computadoras con buena tarjeta de video va mucho más rápido.</span>
+      </div>
       <div class="panelbox"><h2>✍️ Editor</h2>
         <div class="grid2"><label class="f">Tipografía<select data-change="edSet" data-k="font">${['Literata', 'EB Garamond', 'Merriweather', 'Crimson Pro', 'Libre Baskerville', 'Inter'].map(f => `<option ${st.editor?.font === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
         <label class="f">Tamaño<select data-change="edSet" data-k="size">${[16, 17, 18, 19, 20, 22, 24].map(n => `<option ${+st.editor?.size === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
@@ -61,6 +67,8 @@ ACT.syncNow = el => busy(el, async () => { await pullCloud(); render(); toast('S
 ACT.saveKey = el => { const v = $('#keyA').value.trim(); if (!v) return toast('Pega tu llave', 'err'); return busy(el, async () => { await callFn('setKey', { provider: 'anthropic', key: v }); $('#keyA').value = ''; await refreshKeyStatus(); toast('Llave guardada 🔐', 'ok'); render(); }, 'Guardando…'); };
 
 /* ---------- importar manuscrito ---------- */
+ACT.asrEngine = el => { asrConf().engine = el.value; saveSettings(); };
+ACT.asrModel = el => { asrConf().model = el.value; saveSettings(); };
 ACT.importMs = async () => {
   const [f] = await pickFiles({ multiple: false, accept: '.docx,.pdf,.txt,.md,.odt,.html,.epub,.rtf' }); if (!f) return;
   const t = toast('Leyendo ' + f.name + '…');
@@ -136,6 +144,6 @@ async function init() {
   try { await initAuth(); } catch (e) { console.warn(e); }
   if (S.settings.cc?.token) ccStartPolling();
   if (S.user) { await pullCloud(); await refreshKeyStatus(); render(); } else setSync('local', 'Solo en este dispositivo');
-  resumeMatQueue();
+  resumeMatQueue(); if (typeof resumeLinkQueue === 'function') resumeLinkQueue(); startLiveSync();
 }
 init();

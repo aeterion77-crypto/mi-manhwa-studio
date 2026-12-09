@@ -301,3 +301,10 @@ body.focus #view{max-width:1000px}
 .playbtn{width:56px;height:56px;border-radius:50%;font-size:22px;padding:0;flex:none}
 .rdctl{gap:10px}.rdctl label.f{flex:1 1 130px;min-width:0}.rdctl select{min-width:0}
 @media(max-width:900px){.rdbar{left:8px;right:8px;bottom:8px}.rdctl label.f:nth-child(2){display:none}}
+/* ---- cerebro ---- */
+.brain .bitem{padding:8px 10px}
+.brain .bitem .cl1{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.brain.compact textarea{font-size:13px}
+.drop.sm{padding:14px}
+.brbadge{font-size:11px;padding:1px 7px;border-radius:999px;background:rgba(224,172,79,.14);color:var(--neon);cursor:pointer;text-decoration:none}
+.brbadge:hover{background:rgba(224,172,79,.28)}

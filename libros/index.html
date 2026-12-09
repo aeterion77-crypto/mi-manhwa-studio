@@ -321,6 +321,13 @@ body.focus #view{max-width:1000px}
 .playbtn{width:56px;height:56px;border-radius:50%;font-size:22px;padding:0;flex:none}
 .rdctl{gap:10px}.rdctl label.f{flex:1 1 130px;min-width:0}.rdctl select{min-width:0}
 @media(max-width:900px){.rdbar{left:8px;right:8px;bottom:8px}.rdctl label.f:nth-child(2){display:none}}
+/* ---- cerebro ---- */
+.brain .bitem{padding:8px 10px}
+.brain .bitem .cl1{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.brain.compact textarea{font-size:13px}
+.drop.sm{padding:14px}
+.brbadge{font-size:11px;padding:1px 7px;border-radius:999px;background:rgba(224,172,79,.14);color:var(--neon);cursor:pointer;text-decoration:none}
+.brbadge:hover{background:rgba(224,172,79,.28)}
 
 </style>
 </head>
@@ -365,7 +372,7 @@ const plural = (n, a, b) => `${Number(n).toLocaleString('es-MX')} ${n === 1 ? a 
 const fmtN = n => Number(n || 0).toLocaleString('es-MX');
 const fmtBytes = b => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
 const today = () => new Date().toLocaleDateString('en-CA');
-function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+function debounce(fn, ms) { let t, last = null; const d = (...a) => { last = a; clearTimeout(t); t = setTimeout(() => { last = null; fn(...a); }, ms); }; d.flush = () => { if (last) { clearTimeout(t); const a = last; last = null; return fn(...a); } }; return d; }
 function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
 function downloadBlob(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
 const safeName = s => norm(s).replace(/\s+/g, '_').slice(0, 50) || 'libro';
@@ -538,32 +545,66 @@ async function loadLocal() {
   for (const [id, b] of await IDB.all('libros')) S.libros[id] = b;
   const st = await IDB.get('kv', 'settings'); if (st) S.settings = Object.assign(S.settings, st);
 }
-async function pullCloud() {
-  if (!S.user) return;
-  setSync('busy', 'Sincronizando…');
+function editingBook(id) {
+  if (Route.bid !== id) return false;
+  const a = document.activeElement; const inView = a && $('#view')?.contains(a) && (/INPUT|TEXTAREA|SELECT/.test(a.tagName) || a.isContentEditable);
+  return !!(inView || (typeof ED !== 'undefined' && ED?.dirty) || (typeof BR_EDIT !== 'undefined' && BR_EDIT.on) || $('.modal-bg'));
+}
+let pulling = false; const deferred = new Set();
+async function pullCloud({ quiet = false } = {}) {
+  if (!S.user || pulling) return; pulling = true;
+  if (!quiet) setSync('busy', 'Sincronizando…');
   try {
-    const { data, error } = await sb.from('libros').select('id,name,archived,deleted,data,updated_at');
+    const { data: heads, error } = await sb.from('libros').select('id,updated_at,deleted');
     if (error) throw error;
-    const cloudIds = new Set();
-    for (const row of data) {
-      cloudIds.add(row.id);
-      const local = S.libros[row.id]; const cloudT = new Date(row.updated_at).getTime();
-      if (row.deleted) { if (local) { delete S.libros[row.id]; await IDB.del('libros', row.id); } continue; }
-      if (!local || (local.updatedAt || 0) < cloudT) { S.libros[row.id] = row.data; await IDB.put('libros', row.id, row.data); }
-      else if ((local.updatedAt || 0) > cloudT) dirty.add(row.id);
+    const cloudIds = new Set(); const need = []; let changedCur = false;
+    for (const row of heads) {
+      cloudIds.add(row.id); const local = S.libros[row.id]; const cloudT = new Date(row.updated_at).getTime();
+      if (row.deleted) { if (local) { delete S.libros[row.id]; await IDB.del('libros', row.id); changedCur ||= Route.bid === row.id; } continue; }
+      if (!local || (local.updatedAt || 0) < cloudT - 5) need.push(row.id);
+      else if ((local.updatedAt || 0) > cloudT + 5) dirty.add(row.id);
+    }
+    if (need.length) {
+      const { data, error: e2 } = await sb.from('libros').select('id,data,updated_at').in('id', need); if (e2) throw e2;
+      for (const row of data) {
+        if (S.libros[row.id] && editingBook(row.id)) { deferred.add(row.id); continue; }
+        S.libros[row.id] = row.data; S.libros[row.id].updatedAt = Math.max(row.data.updatedAt || 0, new Date(row.updated_at).getTime()); await IDB.put('libros', row.id, S.libros[row.id]); deferred.delete(row.id);
+        if (Route.bid === row.id) changedCur = true;
+      }
     }
     for (const b of Object.values(S.libros)) {
       if (cloudIds.has(b.id)) continue;
-      if (b.sample && !b.sampleTouched && data.length) { delete S.libros[b.id]; await IDB.del('libros', b.id); continue; }
+      if (b.sample && !b.sampleTouched && heads.length) { delete S.libros[b.id]; await IDB.del('libros', b.id); continue; }
       dirty.add(b.id);
     }
-    const { data: st } = await sb.from('libro_settings').select('settings').maybeSingle();
-    if (st?.settings) { S.settings = Object.assign(S.settings, st.settings); await IDB.put('kv', 'settings', S.settings); }
-    else await importFromManhwa();
-    if (S.settings.cc?.token && typeof ccStartPolling === 'function') ccStartPolling();
-    if (dirty.size) await pushDirty(); else setSync('ok', 'Sincronizado');
-  } catch (e) { console.warn(e); setSync('err', 'No se pudo sincronizar'); }
+    if (!quiet) {
+      const { data: st } = await sb.from('libro_settings').select('settings').maybeSingle();
+      if (st?.settings) { S.settings = Object.assign(S.settings, st.settings); await IDB.put('kv', 'settings', S.settings); }
+      else await importFromManhwa();
+      if (S.settings.cc?.token && typeof ccStartPolling === 'function') ccStartPolling();
+    }
+    if (dirty.size) await pushDirty(); else setSync('ok', deferred.size ? 'Cambios de otro dispositivo en espera' : 'Sincronizado');
+    if (quiet && (need.length || changedCur)) { renderSide(); if (changedCur || Route.view === 'home') render(); if (need.length) toast('☁️ Se actualizó con cambios de tu otro dispositivo'); }
+  } catch (e) { console.warn(e); if (!quiet) setSync('err', 'No se pudo sincronizar'); }
+  finally { pulling = false; }
 }
+/* tiempo real: cuando otro dispositivo guarda, este se entera solo */
+let LIVE = null;
+function startLiveSync() {
+  if (!S.user || !sb || LIVE) return;
+  try {
+    LIVE = sb.channel('libros-' + S.user.id).on('postgres_changes', { event: '*', schema: 'public', table: 'libros_pulse', filter: 'user_id=eq.' + S.user.id }, p => {
+      const row = p.new || {}; const local = S.libros[row.libro_id];
+      if (local && row.updated_at && new Date(row.updated_at).getTime() <= (local.updatedAt || 0) + 5) return; // es mi propio guardado
+      pullSoon();
+    }).subscribe();
+  } catch (e) { console.warn(e); }
+}
+const pullSoon = debounce(() => pullCloud({ quiet: true }), 800);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) pullSoon(); });
+window.addEventListener('focus', () => { if (S.user) pullSoon(); });
+window.addEventListener('online', () => { if (S.user) { pushSoon(); pullSoon(); } });
+setInterval(() => { if (S.user && !document.hidden) { if (deferred.size && ![...deferred].some(editingBook)) deferred.clear(), pullCloud({ quiet: true }); else pullCloud({ quiet: true }); } }, 60000);
 // Primera vez: copia de tu Manhwa Studio el modo de Claude y la llave del puente de Claude Code
 async function importFromManhwa() {
   try {
@@ -587,8 +628,8 @@ async function initAuth() {
   S.session = data.session; S.user = data.session?.user || null;
   sb.auth.onAuthStateChange((ev, session) => {
     const was = S.user?.id; S.session = session; S.user = session?.user || null;
-    if (S.user && S.user.id !== was) pullCloud().then(() => { refreshKeyStatus(); render(); });
-    if (!S.user) { S.keyStatus = null; setSync('local', 'Solo en este dispositivo'); }
+    if (S.user && S.user.id !== was) pullCloud().then(() => { refreshKeyStatus(); startLiveSync(); render(); });
+    if (!S.user) { S.keyStatus = null; setSync('local', 'Solo en este dispositivo'); if (LIVE) { sb.removeChannel(LIVE); LIVE = null; } }
     renderSide();
   });
 }
@@ -653,20 +694,24 @@ async function deleteFile(b, id) {
 }
 /* texto extraído de cada material: se guarda aparte (puede ser muy largo) */
 async function setMatText(b, mat, text) {
-  text = String(text || ''); await IDB.put('texts', mat.id, text);
-  mat.chars = text.length; mat.words = countWords(text); mat.excerpt = text.replace(/\s+/g, ' ').slice(0, 420); mat.textPath = null; mat.textAt = Date.now(); touch(b);
+  text = String(text || ''); const at = Date.now(); await IDB.put('texts', mat.id, { t: text, at });
+  if (mat.textPath && S.user) { const old = mat.textPath; setTimeout(() => sb.storage.from(BUCKET).remove([old]).catch(() => { }), 20000); }
+  mat.chars = text.length; mat.words = countWords(text); mat.excerpt = text.replace(/\s+/g, ' ').slice(0, 420); mat.textPath = null; mat.textAt = at; touch(b);
 }
 async function getMatText(b, mat) {
   if (!mat) return '';
-  let t = await IDB.get('texts', mat.id).catch(() => null); if (t != null) return t;
-  if (mat.textPath && S.user) { try { const { data } = await sb.storage.from(BUCKET).download(mat.textPath); if (data) { t = await data.text(); await IDB.put('texts', mat.id, t).catch(() => { }); return t; } } catch (e) { } }
-  return '';
+  const c = await IDB.get('texts', mat.id).catch(() => null);
+  const txt = c == null ? null : typeof c === 'string' ? c : c.t; const at = c && typeof c === 'object' ? c.at : (mat.textAt || 0);
+  if (txt != null && (at >= (mat.textAt || 0) || !mat.textPath)) return txt;
+  if (mat.textPath && S.user) { try { const { data } = await sb.storage.from(BUCKET).download(mat.textPath); if (data) { const t = await data.text(); await IDB.put('texts', mat.id, { t, at: mat.textAt || 0 }).catch(() => { }); return t; } } catch (e) { } }
+  return txt ?? '';
 }
 async function uploadPendingTexts(b) {
   if (!b || !S.user) return;
   for (const mat of b.materials || []) {
     if (mat.textPath || !mat.chars) continue;
-    const t = await IDB.get('texts', mat.id).catch(() => null); if (t == null) continue;
+    const c = await IDB.get('texts', mat.id).catch(() => null); if (c == null) continue; const t = typeof c === 'string' ? c : c.t;
+    if (typeof c === 'object' && c.at && mat.textAt && c.at < mat.textAt) continue; // este dispositivo no tiene la versión nueva
     const path = `${S.user.id}/libros/${b.id}/txt_${mat.id}_${mat.textAt || 0}.txt`;
     const { error } = await sb.storage.from(BUCKET).upload(path, new Blob([t], { type: 'text/plain;charset=utf-8' }), { contentType: 'text/plain;charset=utf-8', upsert: true });
     if (!error) { mat.textPath = path; b.updatedAt = Date.now(); await IDB.put('libros', b.id, b); dirty.add(b.id); }
@@ -798,7 +843,8 @@ function renderSide() {
     h += n(blink(b, 'estructura'), '🗂️', 'Estructura', 'estructura');
     const cc = Route.view === 'cap' ? chapterById(b, Route.a) : null;
     if (cc) h += `<a class="nav on" style="margin-left:14px" data-a="go" data-to="${blink(b, 'cap', cc.id)}"><span class="ic">↳</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(chapterLabel(b, cc))}</span></a>`;
-    h += n(blink(b, 'ficha'), '🧠', 'Ficha y cerebro', 'ficha');
+    h += n(blink(b, 'cerebro'), '🧠', `Cerebro del libro${(() => { const w = brainWords(b); return w ? `<span class="tiny dim" style="margin-left:auto">${fmtN(w)}</span>` : ''; })()}`, 'cerebro');
+    h += n(blink(b, 'ficha'), '📖', 'Ficha del libro', 'ficha');
     h += n(blink(b, 'materiales'), '🗃️', `Materiales <span class="tiny dim" style="margin-left:auto">${(b.materials || []).length}</span>`, 'materiales');
     h += n(blink(b, 'claude'), '🤖', 'Asistente Claude', 'claude');
     h += n(blink(b, 'fichas'), '🧩', 'Fichas y glosario', 'fichas');
@@ -918,14 +964,16 @@ async function ccPing() {
 }
 function ccStartPolling() { clearInterval(CC.timer); ccPing(); CC.timer = setInterval(() => { if (!document.hidden && ccConf().token) ccPing(); }, 20000); }
 const ccPill = () => `<button class="sm cc-pill ${CC.ok ? 'on' : ''}" data-a="ccOpen">🔌 Claude Code: ${CC.ok ? 'SÍ' : 'NO'}</button>`;
-const PUENTE_URL = 'https://aeterion77-crypto.github.io/mi-manhwa-studio/puente/puente-claude-code.mjs';
+const PUENTE_URL = 'https://aeterion77-crypto.github.io/mi-manhwa-studio/libros/puente/puente-libros.mjs';
+const PUENTE_BAT = 'https://aeterion77-crypto.github.io/mi-manhwa-studio/libros/puente/INICIAR%20PUENTE%20LIBROS%20(Windows).bat';
 ACT.ccOpen = () => {
   const cf = ccConf();
   const bg = modal(`<div class="row between"><h2>🔌 Conectar Claude Code</h2><span class="chip ${CC.ok ? 'ok' : ''}" id="ccSt">${CC.ok ? 'Conectado' : 'No conectado'}</span></div>
-    <p class="small">Es <b>el mismo puente</b> que usas con tu Manhwa Studio: si ya lo tienes corriendo, solo pega la misma llave. Con él, todo lo que le pides a Claude se hace solo, con tu plan, sin copiar y pegar.</p>
+    <p class="small">Con el puente, todo lo que le pides a Claude se hace solo, con tu plan, sin copiar y pegar. El <b>puente de libros</b> además deja que Claude <b>investigue en internet</b> y saca la letra de videos de <b>YouTube, TikTok, Facebook e Instagram</b>. Sirve también para tu Manhwa Studio.</p>
+    ${CC.ok && !CC.info?.media ? '<div class="alert small" style="border-color:var(--warn)">Tienes el puente viejo del Manhwa: funciona, pero sin internet ni videos. Cámbialo por el de libros (abajo).</div>' : ''}
     <ol class="small" style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:6px">
-      <li>En tu computadora con Claude Code, descarga el puente: <a class="btn sm pri" href="${PUENTE_URL}" download="puente-claude-code.mjs" target="_blank" rel="noopener">⬇️ puente-claude-code.mjs</a></li>
-      <li>Abre una terminal en esa carpeta y escribe <span class="kbd">node puente-claude-code.mjs</span> (o doble clic en <i>INICIAR PUENTE</i>).</li>
+      <li>Descarga el puente de libros <b>en la misma carpeta</b> donde tienes el del Manhwa (así usa la misma llave): <a class="btn sm pri" href="${PUENTE_URL}" download="puente-libros.mjs" target="_blank" rel="noopener">⬇️ puente-libros.mjs</a> <a class="btn sm" href="${PUENTE_BAT}" download target="_blank" rel="noopener">⬇️ Iniciador Windows</a></li>
+      <li>Cierra el puente viejo si está abierto. Abre una terminal en esa carpeta y escribe <span class="kbd">node puente-libros.mjs</span> (o doble clic en <i>INICIAR PUENTE LIBROS</i>).</li>
       <li>Pega abajo la <b>llave</b> que muestra la terminal y toca “Probar conexión”.</li>
     </ol>
     <div class="grid2"><label class="f">Dirección del puente<input id="ccUrl" value="${esc(cf.url)}"></label><label class="f">Llave del puente<input id="ccTok" value="${esc(cf.token || '')}" placeholder="la que muestra la terminal"></label></div>
@@ -999,7 +1047,7 @@ VIEWS.home = () => {
   const arch = all.filter(b => b.archived).length;
   const totalW = all.reduce((a, b) => a + bookWords(b), 0);
   return `<div class="head"><div><h1>📚 Mis libros</h1><p class="muted">${plural(all.length, 'libro', 'libros')} · ${fmtN(totalW)} palabras escritas en total</p></div>
-    <div class="row">${arch ? `<button class="sm" data-a="toggleArch">${S.showArchived ? '← Ver activos' : `🗄️ Archivados (${arch})`}</button>` : ''}<button data-a="importMs">📥 Importar manuscrito</button><button class="pri" data-a="newBook">＋ Nuevo libro</button></div></div>
+    <div class="row">${arch ? `<button class="sm" data-a="toggleArch">${S.showArchived ? '← Ver activos' : `🗄️ Archivados (${arch})`}</button>` : ''}<button data-a="importMs">📥 Importar manuscrito</button><button data-a="acomodarOpen">🪄 Acomodar mi base con Claude</button><button class="pri" data-a="newBook">＋ Nuevo libro</button></div></div>
     ${!S.user ? `<div class="alert info small" style="margin-bottom:16px;display:block">💾 Estás en modo local. <a data-a="go" data-to="#/config" style="cursor:pointer">Entra con tu cuenta del Manhwa Studio</a> para guardar en la nube y usar tus llaves de Claude.</div>` : ''}
     <div class="bcards">
       ${S.showArchived ? '' : `<div class="newcard" data-a="newBook"><div class="plus">＋</div><div>Nuevo libro</div><div class="tiny dim" style="font-weight:500">Novela, no ficción, manual, tesis…</div></div>`}
@@ -1080,7 +1128,7 @@ AFTER.buscar = async () => {
 VIEWS.ficha = () => {
   const b = cur(); const m = b.meta;
   const f = (label, obj, path, ph = '', ta = false, help = '') => `<label class="f">${label}${ta ? `<textarea ${bindAttr(obj, path)} placeholder="${esc(ph)}">${esc(getPath(obj, path) || '')}</textarea>` : `<input ${bindAttr(obj, path)} value="${esc(getPath(obj, path) || '')}" placeholder="${esc(ph)}">`}${help ? `<span class="tiny dim" style="font-weight:400">${help}</span>` : ''}</label>`;
-  return `<div class="head"><div><h1>🧠 Ficha y cerebro</h1><p class="muted">Lo que aquí escribas lo usa Claude en todo el libro para que suene siempre igual.</p></div>
+  return `<div class="head"><div><h1>📖 Ficha del libro</h1><p class="muted">Datos, esencia y estilo. Claude lo usa en todo el libro para que suene siempre igual. Lo demás (todo tu material e información) va en el <a data-a="go" data-to="${blink(b, 'cerebro')}" style="cursor:pointer">🧠 Cerebro del libro</a>.</p></div>
     <div class="row"><button data-a="aiFicha">🤖 Completar con Claude</button></div></div>
   <div class="grid2">
     <div class="col">
@@ -1099,7 +1147,7 @@ VIEWS.ficha = () => {
       </div>
     </div>
     <div class="col">
-      <div class="panelbox"><h2>🧠 Cerebro del libro</h2>
+      <div class="panelbox"><h2>🧭 Esencia y estilo</h2>
         ${f('Sinopsis / de qué trata', m, 'synopsis', 'En 3 a 6 líneas…', true)}
         ${f('Premisa o idea central', m, 'premise', 'La idea que sostiene todo el libro', true)}
         ${f('Objetivo: qué se lleva el lector', m, 'goal', 'Al terminar, el lector podrá…', true)}
@@ -1131,14 +1179,14 @@ VIEWS.estructura = () => {
       <div class="grow" data-a="go" data-to="${blink(b, 'cap', c.id)}" style="cursor:pointer;min-width:0">
         <div class="row nw" style="gap:8px"><b class="ctitle">${n ? `<span class="cnum">${n}</span>` : ''}${esc(c.title || 'Sin título')}</b>${c.subtitle ? `<span class="tiny dim" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.subtitle)}</span>` : ''}</div>
         ${c.synopsis ? `<div class="tiny muted cl1">${esc(c.synopsis)}</div>` : ''}
-        <div class="row nw tiny dim" style="gap:10px;margin-top:3px"><span>${fmtN(c.words || 0)} pal.</span>${g ? `<span class="minibar"><i style="width:${Math.min(100, (c.words || 0) / g * 100)}%"></i></span><span>meta ${fmtN(g)}</span>` : ''}${(c.notes || '').trim() ? '<span>📝 notas</span>' : ''}</div>
+        <div class="row nw tiny dim" style="gap:10px;margin-top:3px"><span>${fmtN(c.words || 0)} pal.</span>${g ? `<span class="minibar"><i style="width:${Math.min(100, (c.words || 0) / g * 100)}%"></i></span><span>meta ${fmtN(g)}</span>` : ''}${(c.notes || '').trim() ? '<span>📝 notas</span>' : ''}${(() => { const w = brainWords(b, c); return w ? `<a class="brbadge" data-a="go" data-to="${blink(b, 'cerebro', c.id)}" title="Cerebro del capítulo">🧠 ${fmtN(w)}</a>` : ''; })()}</div>
       </div>
       <button class="sm chip-btn ${st.c}" data-a="cycleStatus" data-id="${c.id}" title="Cambiar estado">${st.l}</button>
       <button class="sm icon" data-a="capMenu" data-id="${c.id}" title="Opciones">⋯</button></div>`; };
   const parts = b.parts || [];
   const noPart = body.filter(c => !parts.some(p => p.id === c.partId));
   return `<div class="head"><div><h1>🗂️ Estructura</h1><p class="muted">${fmtN(w)} palabras · ${plural(body.length, 'capítulo', 'capítulos')} · ${fin} terminados · ≈ ${fmtN(Math.max(1, Math.round(w / 260)))} páginas · ${readMin(w)} min de lectura</p></div>
-    <div class="row"><button data-a="aiOutline">🤖 Crear o mejorar estructura con Claude</button><button data-a="addPart">＋ Parte</button><button class="pri" data-a="addCap">＋ Capítulo</button></div></div>
+    <div class="row"><button data-a="acomodarOpen">🪄 Acomodar mi base</button><button data-a="aiOutline">🤖 Crear o mejorar estructura con Claude</button><button data-a="addPart">＋ Parte</button><button class="pri" data-a="addCap">＋ Capítulo</button></div></div>
     <div class="sgroup"><div class="row between"><h3>📜 Preliminares</h3><button class="sm" data-a="addMatter" data-k="front">＋ Agregar</button></div><div class="clist" data-group="front">${ch.filter(c => c.kind === 'front').map(row).join('') || '<div class="tiny dim empty-s">Dedicatoria, prólogo, introducción…</div>'}</div></div>
     ${parts.length ? '' : `<div class="sgroup"><h3>📖 Capítulos</h3><div class="clist" data-group="body" data-part="">${noPart.map(row).join('') || '<div class="tiny dim empty-s">Aún no hay capítulos.</div>'}</div></div>`}
     ${parts.length ? `${noPart.length ? `<div class="sgroup"><h3>📖 Sin parte</h3><div class="clist" data-group="body" data-part="">${noPart.map(row).join('')}</div></div>` : ''}
@@ -1177,6 +1225,7 @@ function creditsHTML(b) { const m = b.meta; return `<p class="centro">${esc(b.na
 ACT.capMenu = async el => {
   const b = cur(); const c = chapterById(b, el.dataset.id);
   const v = await choiceBox(c.title || 'Capítulo', '', [
+    { label: '🧠 Abrir su cerebro (instrucciones, info, links, videos)', value: 'brain' },
     { label: '✏️ Renombrar', value: 'ren' }, { label: '📄 Duplicar', value: 'dup' },
     ...(c.kind === 'chapter' && b.parts?.length ? [{ label: '📚 Mover a otra parte', value: 'part' }] : []),
     { label: c.kind === 'chapter' ? '📜 Convertir en preliminar' : '📖 Convertir en capítulo', value: 'kind' },
@@ -1184,6 +1233,7 @@ ACT.capMenu = async el => {
     { label: '🔗 Unir con el siguiente', value: 'merge' },
     { label: '🎯 Meta de palabras', value: 'goal' },
     { label: '🗑 Borrar', value: 'del', cls: 'danger' }]);
+  if (v === 'brain') return go(blink(b, 'cerebro', c.id));
   if (!v) return;
   if (v === 'ren') { const t = await promptBox('Título del capítulo', c.title); if (t != null) c.title = t.trim(); }
   if (v === 'dup') { const d = { ...clone(c), id: uid('c_'), title: c.title + ' (copia)' }; b.chapters.splice(b.chapters.indexOf(c) + 1, 0, d); }
@@ -1192,7 +1242,7 @@ ACT.capMenu = async el => {
   if (v === 'goal') { const g = await promptBox('Meta de palabras de este capítulo', String(c.goal || ''), { label: 'Un capítulo típico tiene entre 2,000 y 5,000 palabras.' }); if (g != null) c.goal = Math.max(0, parseInt(g) || 0); }
   if (v === 'split') { const d = document.createElement('div'); d.innerHTML = c.html; const kids = [...d.children]; if (kids.length < 2) return toast('El capítulo es muy corto para dividirlo', 'err'); let at = kids.findIndex((k, i) => i >= kids.length / 2 && /^H[23]$/.test(k.tagName)); if (at < 1) at = Math.ceil(kids.length / 2); const second = kids.slice(at).map(k => k.outerHTML).join(''); const first = kids.slice(0, at).map(k => k.outerHTML).join(''); const firstH = kids[at].tagName.match(/^H/) ? kids[at].textContent : c.title + ' (2)'; c.html = first; c.words = wordsOfHtml(first); const n = newChapter({ ...clone(c), id: uid('c_'), title: firstH, html: second, words: wordsOfHtml(second), synopsis: '', notes: '' }); b.chapters.splice(b.chapters.indexOf(c) + 1, 0, n); toast('Capítulo dividido en dos', 'ok'); }
   if (v === 'merge') { const i = b.chapters.indexOf(c); const nx = b.chapters[i + 1]; if (!nx) return toast('No hay un capítulo siguiente', 'err'); if (!await confirmBox(`Se une “${esc(nx.title)}” al final de “${esc(c.title)}”.`, { ok: 'Unir', danger: false })) return; await saveVersion(b, c, 'antes de unir'); c.html += `<h2>${esc(nx.title)}</h2>` + nx.html; c.words = wordsOfHtml(c.html); b.chapters.splice(i + 1, 1); }
-  if (v === 'del') { if (!await confirmBox(`¿Borrar “${esc(c.title)}” y su texto (${fmtN(c.words)} palabras)?`, { ok: 'Borrar capítulo' })) return; await saveVersion(b, c, 'antes de borrar'); b.chapters = b.chapters.filter(x => x !== c); }
+  if (v === 'del') { if (!await confirmBox(`¿Borrar “${esc(c.title)}” y su texto (${fmtN(c.words)} palabras)?`, { ok: 'Borrar capítulo' })) return; await saveVersion(b, c, 'antes de borrar'); b.chapters = b.chapters.filter(x => x !== c); for (const m of b.materials || []) { if (m.home === c.id) { m.home = null; if (m.kind === 'brain') { m.kind = 'note'; m.name = 'Cerebro de “' + (c.title || 'capítulo') + '” (borrado)'; } } m.chapterIds = (m.chapterIds || []).filter(x => x !== c.id); } }
   touch(b); render();
 };
 
@@ -1233,7 +1283,7 @@ VIEWS.cap = () => {
         </div>
       </div>
       <aside class="edside" id="edSide">
-        <div class="tabs" style="margin-bottom:10px"><button class="tab sm on" data-a="edTab" data-t="notas">📝 Notas</button><button class="tab sm" data-a="edTab" data-t="mat">🗃️ Materiales</button><button class="tab sm" data-a="edTab" data-t="fichas">🧩 Fichas</button></div>
+        <div class="tabs" style="margin-bottom:10px"><button class="tab sm on" data-a="edTab" data-t="cerebro">🧠 Cerebro</button><button class="tab sm" data-a="edTab" data-t="notas">📝 Notas</button><button class="tab sm" data-a="edTab" data-t="mat">🗃️ Materiales</button><button class="tab sm" data-a="edTab" data-t="fichas">🧩 Fichas</button></div>
         <div id="edTabBody"></div>
       </aside>
     </div>`;
@@ -1241,7 +1291,7 @@ VIEWS.cap = () => {
 AFTER.cap = () => {
   const b = cur(); const c = chapterById(b, Route.a); if (!c) return;
   ED = { b, c, range: null, lastWords: c.words || wordsOfHtml(c.html), snapAt: Date.now(), dirty: false, startHtml: c.html };
-  const ed = edEl(); try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { } if (!ed.innerHTML.trim()) ed.innerHTML = '<p><br></p>'; hydrateFiles(ed); edCount(); edTab('notas');
+  const ed = edEl(); try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { } if (!ed.innerHTML.trim()) ed.innerHTML = '<p><br></p>'; hydrateFiles(ed); edCount(); edTab(S.settings.edTab || 'cerebro');
   if (S.settings.editor?.side === false) $('.edwrap')?.classList.add('noside');
   ed.addEventListener('input', () => { ED.dirty = true; edSaveSoon(); edCountSoon(); });
   ed.addEventListener('keyup', edRemember); ed.addEventListener('mouseup', edRemember);
@@ -1330,10 +1380,11 @@ ACT.edDictate = el => {
 ACT.edFocus = () => { document.body.classList.toggle('focus'); if (document.body.classList.contains('focus')) toast('Modo enfoque: toca 🎯 otra vez para salir'); };
 ACT.edSide = () => { const w = $('.edwrap'); w.classList.toggle('noside'); S.settings.editor = { ...(S.settings.editor || {}), side: !w.classList.contains('noside') }; saveSettings(); };
 ACT.edListen = () => { edSaveNow(); go(blink(ED.b, 'lector', ED.c.id)); };
-ACT.edTab = el => edTab(el.dataset.t);
+ACT.edTab = el => { S.settings.edTab = el.dataset.t; saveSettings(); edTab(el.dataset.t); };
 function edTab(t) {
   const b = ED.b, c = ED.c; const box = $('#edTabBody'); if (!box) return;
   $$('.edside .tab').forEach(x => x.classList.toggle('on', x.dataset.t === t));
+  if (t === 'cerebro') return edBrainTab(box, b, c);
   if (t === 'notas') box.innerHTML = `<label class="f">Sinopsis del capítulo<textarea ${bindAttr(c, 'synopsis')} placeholder="De qué trata este capítulo en 2-4 líneas. Claude la usa para escribir y revisar.">${esc(c.synopsis || '')}</textarea></label>
     <label class="f">Notas para ti (no se exportan)<textarea ${bindAttr(c, 'notes')} style="min-height:200px" placeholder="Ideas, pendientes, datos por verificar…">${esc(c.notes || '')}</textarea></label>
     <label class="f">Meta de palabras<input type="number" min="0" step="100" ${bindAttr(c, 'goal', { num: true })} value="${c.goal || ''}"></label>
@@ -1409,11 +1460,15 @@ ACT.edAI = async () => {
     ...(!sel && hasText ? [{ label: '✨ Mejorar todo el capítulo', value: 'all:mejorar' }, { label: '✅ Corregir ortografía de todo el capítulo (te muestro cada cambio)', value: 'proof' }] : []),
     { label: hasText ? '✍️ Continuar escribiendo desde donde va' : '✍️ Escribir el borrador de este capítulo', value: hasText ? 'continue' : 'draft' },
     ...(hasText ? [{ label: '🔁 Reescribir el capítulo completo desde la sinopsis y materiales', value: 'draft' }] : []),
+    { label: '💡 Consejos para este capítulo (con su cerebro)', value: 'advice' },
+    { label: '🔎 Investigar algo en internet para este capítulo', value: 'research' },
     { label: '💬 Pedirle algo con tus palabras', value: 'free' },
   ];
   const v = await choiceBox('🤖 ¿Qué hago con Claude?', sel ? `Seleccionaste ${plural(countWords(sel), 'palabra', 'palabras')}.` : 'Tip: selecciona un párrafo para mejorarlo, acortarlo, corregirlo…', opts);
   if (!v) return;
   if (v === 'proof') return proofChapter(b, c);
+  if (v === 'advice') return ACT.brAdvice({ dataset: { c: c.id } });
+  if (v === 'research') return ACT.brResearch({ dataset: { c: c.id } });
   if (v === 'draft') return draftChapter(b, c);
   if (v === 'continue') return continueChapter(b, c);
   let instr, text = sel;
@@ -1558,16 +1613,16 @@ async function ocrPdf(file, pages, onProg) {
 }
 /* ---------- agregar materiales ---------- */
 const MATQ = []; let matBusy = false;
-async function addMaterials(b, files) {
+async function addMaterials(b, files, { chapterId = null } = {}) {
   if (!files.length) return;
   for (const f of files) {
     if (f.size > 48e6) toast(`${f.name}: pesa ${fmtBytes(f.size)}; se guarda en este dispositivo, pero la nube gratis acepta hasta 48 MB por archivo.`, 'err');
     const kind = kindOf(f);
     const fid = await addFile(b, f, { role: 'material', raw: kind !== 'image' });
-    const m = { id: uid('m_'), name: f.name || 'archivo', kind, type: f.type, size: f.size, fileId: fid, createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'pendiente', chars: 0, words: 0, excerpt: '' };
+    const m = { id: uid('m_'), name: f.name || 'archivo', kind, type: f.type, size: f.size, fileId: fid, createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'pendiente', chars: 0, words: 0, excerpt: '', home: chapterId || null, chapterIds: chapterId ? [chapterId] : [] };
     (b.materials ||= []).unshift(m); MATQ.push([b.id, m.id]);
   }
-  touch(b); if (Route.view === 'materiales') render(); toast(`${plural(files.length, 'archivo agregado', 'archivos agregados')}. Leyendo su contenido…`, 'ok');
+  touch(b); if (Route.view === 'materiales' && !Route.a) render(); if (typeof brRefresh === 'function') brRefresh(); toast(`${plural(files.length, 'archivo agregado', 'archivos agregados')}. Leyendo su contenido…`, 'ok');
   runMatQueue();
 }
 async function runMatQueue() {
@@ -1582,29 +1637,30 @@ async function runMatQueue() {
         const file = new File([blob], m.name, { type: m.type || blob.type });
         let r = { text: '' };
         if (m.kind === 'image') { r.text = await ocrBlob(blob, prog); m.ocr = true; }
-        else if (!['audio', 'video', 'other'].includes(m.kind)) r = await extractText(file, m.kind, prog);
+        else if (m.kind === 'audio' || m.kind === 'video') { r.text = await transcribeBlob(blob, prog); m.source = 'voz transcrita'; }
+        else if (m.kind !== 'other') r = await extractText(file, m.kind, prog);
         if (m.kind === 'pdf' && r.scanned) { m.scanned = true; if (r.pages <= 40) { r.text = await ocrPdf(file, r.pages, prog); m.ocr = true; } else m.note ||= 'PDF escaneado: usa “Leer texto (OCR)” para extraer su texto (puede tardar).'; }
         if (r.pages) m.pages = r.pages; if (r.html) await IDB.put('kv', 'mhtml:' + m.id, r.html);
         await setMatText(b, m, r.text || ''); m.status = 'listo';
       } catch (e) { m.status = 'error'; m.error = e.message; console.warn(e); }
       delete m.progress; touch(b);
-      if (Route.view === 'materiales' && Route.bid === bid) render();
+      if (Route.view === 'materiales' && Route.bid === bid && !Route.a) render(); else if (typeof brRefresh === 'function') brRefresh();
     }
   } finally { matBusy = false; }
 }
 /* reanudar materiales que quedaron a medias */
-function resumeMatQueue() { for (const b of Object.values(S.libros)) for (const m of b.materials || []) if (['pendiente', 'leyendo'].includes(m.status)) MATQ.push([b.id, m.id]); if (MATQ.length) runMatQueue(); }
+function resumeMatQueue() { for (const b of Object.values(S.libros)) for (const m of b.materials || []) if (['pendiente', 'leyendo'].includes(m.status)) { if (m.url) continue; if (m.kind === 'research' || !m.fileId) { m.status = 'error'; m.error = 'Se interrumpió. Vuelve a pedirlo.'; continue; } MATQ.push([b.id, m.id]); } if (MATQ.length) runMatQueue(); }
 
 /* ---------- vista de materiales ---------- */
 let MATF = { kind: '', q: '', tag: '' };
 VIEWS.materiales = () => {
   const b = cur(); if (Route.a) return matDetail(b, (b.materials || []).find(m => m.id === Route.a));
-  const mats = b.materials || []; const tags = [...new Set(mats.flatMap(m => m.tags || []))].sort();
+  const mats = (b.materials || []).filter(m => m.kind !== 'brain'); const tags = [...new Set(mats.flatMap(m => m.tags || []))].sort();
   const kinds = [...new Set(mats.map(m => m.kind))];
   const totalW = mats.reduce((a, m) => a + (m.words || 0), 0);
   return `<div class="head"><div><h1>🗃️ Materiales</h1><p class="muted">${plural(mats.length, 'material', 'materiales')} · ${fmtN(totalW)} palabras de investigación. Todo lo que marques con 🤖 lo puede leer Claude.</p></div>
-    <div class="row"><button data-a="matNote">🗒️ Nota</button><button data-a="matLink">🔗 Enlace</button><button data-a="matPaste">📋 Pegar captura</button><button class="pri" data-a="matUp">⬆️ Subir archivos</button></div></div>
-    <div class="drop" id="matDrop"><b>Arrastra aquí lo que sea</b><span class="small muted">PDF, Word, EPUB, PowerPoint, Excel, textos, capturas y fotos. El texto se extrae solo (las imágenes y PDFs escaneados con OCR gratis).</span></div>
+    <div class="row"><button data-a="matNote">🗒️ Nota</button><button data-a="matLink">🔗 Link o video</button><button data-a="brResearch">🔎 Investigar</button><button data-a="matPaste">📋 Pegar captura</button><button class="pri" data-a="matUp">⬆️ Subir archivos</button></div></div>
+    <div class="drop" id="matDrop"><b>Arrastra aquí lo que sea</b><span class="small muted">PDF, Word, EPUB, PowerPoint, Excel, textos, capturas, fotos, audios y videos. El texto se extrae solo (imágenes con OCR y la voz de audios/videos con Whisper, gratis).</span></div>
     ${mats.length ? `<div class="row" style="margin:14px 0 10px"><input id="matQ" placeholder="Buscar dentro de tus materiales…" value="${esc(MATF.q)}" style="max-width:360px">
       <div class="row" style="gap:6px"><button class="sm ${!MATF.kind ? 'pri' : ''}" data-a="matKind" data-k="">Todos</button>${kinds.map(k => `<button class="sm ${MATF.kind === k ? 'pri' : ''}" data-a="matKind" data-k="${k}">${MAT_KINDS[k][0]} ${MAT_KINDS[k][1]}</button>`).join('')}</div>
       ${tags.length ? `<select id="matTag" style="width:auto"><option value="">Todas las etiquetas</option>${tags.map(t => `<option ${MATF.tag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}</div>
@@ -1620,11 +1676,11 @@ AFTER.materiales = () => {
 };
 async function matGrid(b) {
   const g = $('#matGrid'); if (!g) return; const nq = norm(MATF.q);
-  const list = []; for (const m of b.materials || []) { if (MATF.kind && m.kind !== MATF.kind) continue; if (MATF.tag && !(m.tags || []).includes(MATF.tag)) continue; let snip = ''; if (nq) { const t = await getMatText(b, m); const nt = norm(t); const i = nt.indexOf(nq); if (i < 0 && !norm(m.name + ' ' + m.note).includes(nq)) continue; if (i >= 0) snip = t.slice(Math.max(0, i - 60), i + 160); } list.push({ m, snip }); }
+  const list = []; for (const m of b.materials || []) { if (m.kind === 'brain') continue; if (MATF.kind && m.kind !== MATF.kind) continue; if (MATF.tag && !(m.tags || []).includes(MATF.tag)) continue; let snip = ''; if (nq) { const t = await getMatText(b, m); const nt = norm(t); const i = nt.indexOf(nq); if (i < 0 && !norm(m.name + ' ' + m.note).includes(nq)) continue; if (i >= 0) snip = t.slice(Math.max(0, i - 60), i + 160); } list.push({ m, snip }); }
   g.innerHTML = list.map(({ m, snip }) => `<div class="mcardm" data-a="go" data-to="${blink(b, 'materiales', m.id)}">
     ${m.kind === 'image' ? `<div class="mthumb" data-fid="${m.fileId}"></div>` : `<div class="mthumb ic">${matIcon(m)}</div>`}
     <div class="body"><b class="cl2">${esc(m.name)}</b>
-      <span class="tiny dim">${MAT_KINDS[m.kind]?.[1] || ''}${m.pages ? ` · ${m.pages} pág.` : ''}${m.words ? ` · ${fmtN(m.words)} pal.` : ''}${m.size ? ` · ${fmtBytes(m.size)}` : ''}</span>
+      <span class="tiny dim">${MAT_KINDS[m.kind]?.[1] || ''}${m.platform ? ' · ' + esc(m.platform) : ''}${m.home ? ' · 🧠 ' + esc(chapterById(b, m.home)?.title || '') : ''}${m.pages ? ` · ${m.pages} pág.` : ''}${m.words ? ` · ${fmtN(m.words)} pal.` : ''}${m.size ? ` · ${fmtBytes(m.size)}` : ''}</span>
       ${m.status === 'leyendo' || m.status === 'pendiente' ? `<span class="tiny" style="color:var(--warn)"><span class="spin" style="width:11px;height:11px"></span> <span data-mprog="${m.id}">${esc(m.progress || 'en cola…')}</span></span>` : m.status === 'error' ? `<span class="tiny" style="color:var(--bad)">⚠️ ${esc(m.error || 'error')}</span>` : ''}
       <div class="tiny muted cl3">${esc(snip || m.note || m.excerpt || '')}</div>
       <div class="row" style="gap:4px">${(m.tags || []).map(t => `<span class="chip">${esc(t)}</span>`).join('')}<button class="sm ${m.useAI ? 'ok' : ''}" style="margin-left:auto" data-a="matAI" data-id="${m.id}" title="${m.useAI ? 'Claude lo usa' : 'Claude no lo usa'}">🤖 ${m.useAI ? 'Sí' : 'No'}</button></div></div></div>`).join('') || '<div class="empty" style="grid-column:1/-1">Nada coincide con tu búsqueda.</div>';
@@ -1639,11 +1695,12 @@ ACT.matPaste = async () => {
 };
 document.addEventListener('paste', e => { if (Route.view !== 'materiales' || Route.a || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return; const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); addMaterials(cur(), fs.map((f, i) => f.name && f.name !== 'image.png' ? f : new File([f], `captura_${Date.now()}_${i}.png`, { type: f.type }))); } });
 ACT.matNote = async () => { const b = cur(); const t = await promptBox('Nueva nota de investigación', '', { multiline: true, label: 'Pega o escribe cualquier texto: apuntes, una transcripción, datos, una entrevista…', ok: 'Guardar nota' }); if (!t) return; const name = await promptBox('Nombre de la nota', t.trim().split('\n')[0].slice(0, 60)) || 'Nota'; const m = { id: uid('m_'), name, kind: 'note', createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'listo' }; (b.materials ||= []).unshift(m); await setMatText(b, m, t); render(); };
-ACT.matLink = async () => { const b = cur(); const u = await promptBox('Enlace', 'https://', { label: 'Guarda una página de referencia. Para que Claude la lea, pega también su texto en la nota.' }); if (!u || u === 'https://') return; const t = await promptBox('Texto o resumen de esa página (opcional)', '', { multiline: true }); const m = { id: uid('m_'), name: u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80), url: u, kind: 'link', createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'listo' }; (b.materials ||= []).unshift(m); await setMatText(b, m, t || ''); render(); };
+ACT.matLink = el => ACT.brAddLink(el);
 
 /* ---------- detalle de un material ---------- */
 function matDetail(b, m) {
   if (!m) { setTimeout(() => go(blink(b, 'materiales')), 0); return ''; }
+  if (m.kind === 'brain') { setTimeout(() => go(blink(b, 'cerebro', m.home || '')), 0); return ''; }
   const links = (b.chapters || []).filter(c => (m.chapterIds || []).includes(c.id));
   return `<div class="head"><div><button class="sm" data-a="go" data-to="${blink(b, 'materiales')}">← Materiales</button><h1 style="margin-top:10px">${matIcon(m)} ${esc(m.name)}</h1>
       <p class="muted small">${MAT_KINDS[m.kind]?.[1] || ''}${m.pages ? ` · ${m.pages} páginas` : ''}${m.words ? ` · ${fmtN(m.words)} palabras` : ''}${m.size ? ` · ${fmtBytes(m.size)}` : ''} · agregado ${fmtDate(m.createdAt)}${m.ocr ? ' · texto leído con OCR' : ''}</p></div>
@@ -1715,22 +1772,24 @@ ACT.matDo = el => busy(el, async () => {
 function chunkText(t, size = 1800) { const out = []; const paras = String(t).split(/\n\s*\n/); let buf = ''; for (const p of paras) { if ((buf + p).length > size && buf) { out.push(buf); buf = ''; } if (p.length > size * 1.5) { for (let i = 0; i < p.length; i += size) out.push(p.slice(i, i + size)); continue; } buf += (buf ? '\n\n' : '') + p; } if (buf) out.push(buf); return out; }
 const STOP = new Set('de la que el en y a los se del las un por con no una su para es al lo como mas o pero sus le ya fue este ha si porque esta son entre cuando muy sin sobre tambien me hasta hay donde quien desde todo nos durante todos uno les ni contra otros ese eso ante ellos e esto mi antes algunos que unos yo otro otras otra el tanto esa estos mucho quienes nada muchos cual poco ella estar estas algunas algo nosotros capitulo libro'.split(' '));
 const terms = q => norm(q).split(' ').filter(w => w.length > 2 && !STOP.has(w));
-async function bookContext(b, { materials = 40000, chapters = 10000, query = '', current = null, neighbors = false } = {}) {
+async function bookContext(b, { materials = 40000, chapters = 10000, query = '', current = null, neighbors = false, brain = null, chapterBrain = null } = {}) {
   const m = b.meta || {}; const L = [];
   L.push(`LIBRO: "${b.name}"${b.subtitle ? ' — ' + b.subtitle : ''}${b.author ? ' · autor: ' + b.author : ''}`);
   L.push(`Tipo: ${KINDS[b.kind]?.label || b.kind}${m.genre ? ' · género/tema: ' + m.genre : ''} · idioma: ${m.language || 'es'}`);
   for (const [k, l] of [['synopsis', 'Sinopsis'], ['premise', 'Premisa'], ['goal', 'Objetivo para el lector'], ['audience', 'Lector ideal'], ['tone', 'Tono'], ['voice', 'Voz narrativa'], ['styleGuide', 'GUÍA DE ESTILO (obligatoria)']]) if (m[k]) L.push(`${l}: ${m[k]}`);
+  const BR = await brainContext(b, { current, brain: brain ?? Math.max(30000, Math.min(150000, materials * 2)), chapterBrain: chapterBrain ?? Math.max(40000, Math.min(200000, materials * 3)) });
+  if (BR.text) L.push(BR.text);
   const order = readingOrder(b);
   L.push('\nESTRUCTURA DEL LIBRO:');
   let lastPart = null;
-  for (const c of order) { const p = partOf(b, c); if (p && p !== lastPart) { L.push(`  [${p.title}]`); lastPart = p; } L.push(`  - ${c.kind === 'front' ? '(preliminar) ' : c.kind === 'back' ? '(final) ' : ''}${chapterLabel(b, c)}${c.synopsis ? ': ' + c.synopsis : ''} [${c.words || 0} pal., ${STATUS[c.status]?.l || ''}]${current && c.id === current.id ? '  ← CAPÍTULO ACTUAL' : ''}`); }
+  for (const c of order) { const p = partOf(b, c); if (p && p !== lastPart) { L.push(`  [${p.title}]`); lastPart = p; } L.push(`  - ${c.kind === 'front' ? '(preliminar) ' : c.kind === 'back' ? '(final) ' : ''}${chapterLabel(b, c)}${c.synopsis ? ': ' + c.synopsis : ''}${c.instructions && !(current && c.id === current.id) ? ' {instrucciones: ' + c.instructions.slice(0, 300) + '}' : ''} [${c.words || 0} pal., ${STATUS[c.status]?.l || ''}]${current && c.id === current.id ? '  ← CAPÍTULO ACTUAL' : ''}`); }
   if ((b.entities || []).length) { L.push('\nFICHAS / GLOSARIO:'); let s = 0; for (const e of b.entities) { const line = `  - ${e.name} (${e.type}): ${String(e.description || '').slice(0, 400)}`; s += line.length; if (s > 12000) break; L.push(line); } }
   if (chapters > 0) {
     let budget = chapters; const pick = neighbors && current ? [order[order.indexOf(current) - 1], order[order.indexOf(current) + 1]].filter(Boolean) : [];
     if (pick.length) { L.push('\nCAPÍTULOS VECINOS (para continuidad):'); for (const c of pick) { const t = htmlToText(c.html); const part = t.length > budget / 2 ? (c === pick[0] ? '…' + t.slice(-budget / 2) : t.slice(0, budget / 2) + '…') : t; budget -= part.length; L.push(`### ${chapterLabel(b, c)}\n${part}`); } }
   }
   if (materials > 0) {
-    const mats = (b.materials || []).filter(x => x.useAI && x.chars);
+    const mats = (b.materials || []).filter(x => x.useAI && x.chars && !BR.used.has(x.id) && x.kind !== 'brain');
     if (mats.length) {
       const q = terms(query + ' ' + (current ? current.title + ' ' + (current.synopsis || '') : '')); let chunks = [];
       for (const mt of mats) { const t = await getMatText(b, mt); const pri = current && (mt.chapterIds || []).includes(current.id) ? 3 : 1; chunkText(t).forEach((ch, i) => { const nt = norm(ch); let sc = 0; for (const w of q) { const k = nt.split(w).length - 1; if (k) sc += 1 + Math.log(k); } chunks.push({ mt, i, ch, sc: sc * pri + (i === 0 ? 0.2 : 0) + (pri > 1 ? 1 : 0) }); }); }
@@ -1745,11 +1804,501 @@ async function bookContext(b, { materials = 40000, chapters = 10000, query = '',
 }
 
 /* =====================================================================
+   CEREBRO DEL LIBRO + MINI CEREBRO DE CADA CAPÍTULO
+   - Todo lo que sabes del libro (texto sin límite, instrucciones, archivos,
+     links de páginas y videos con su transcripción, investigaciones).
+   - Cada capítulo tiene el suyo. Claude usa los dos cuando escribe o aconseja.
+   ===================================================================== */
+MAT_KINDS.brain = ['🧠', 'Cerebro']; MAT_KINDS.research = ['🔎', 'Investigación'];
+
+/* ---------- el texto grande de cada cerebro ---------- */
+function brainMat(b, c = null, create = true) {
+  const id = c ? 'bc_' + c.id : 'bm_' + b.id;
+  let m = (b.materials || []).find(x => x.id === id);
+  if (!m && create) { m = { id, name: c ? `Cerebro · ${c.title || 'capítulo'}` : 'Todo sobre el libro', kind: 'brain', createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'listo', chars: 0, words: 0, home: c ? c.id : null, chapterIds: c ? [c.id] : [] }; (b.materials ||= []).push(m); }
+  return m;
+}
+const isBrain = m => m.kind === 'brain';
+function brainItems(b, c = null) {
+  const mats = (b.materials || []).filter(m => !isBrain(m));
+  return c ? mats.filter(m => (m.chapterIds || []).includes(c.id)) : mats.filter(m => !m.home);
+}
+function brainWords(b, c = null) { const bm = brainMat(b, c, false); return (bm?.words || 0) + brainItems(b, c).reduce((a, m) => a + (m.words || 0), 0) + countWords(c ? (c.instructions || '') : (b.meta?.instructions || '')); }
+
+/* ---------- vista: 🧠 Cerebro del libro  (#/b/<id>/cerebro[/<capítulo>]) ---------- */
+VIEWS.cerebro = () => {
+  const b = cur(); const c = Route.a ? chapterById(b, Route.a) : null;
+  if (Route.a && !c) { setTimeout(() => go(blink(b, 'cerebro')), 0); return ''; }
+  const head = c
+    ? `<div class="head"><div><button class="sm" data-a="go" data-to="${blink(b, 'cap', c.id)}">← Volver al capítulo</button><h1 style="margin-top:10px">🧠 Cerebro de “${esc(chapterLabel(b, c))}”</h1><p class="muted">Todo lo que Claude debe saber para escribir <b>este</b> capítulo: instrucciones, notas, archivos, links y videos. Se suma al cerebro general.</p></div>
+        <div class="row"><select id="brCapSel" style="width:auto">${readingOrder(b).map(x => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${esc(chapterLabel(b, x).slice(0, 50))}${brainWords(b, x) ? ' 🧠' : ''}</option>`).join('')}</select></div></div>`
+    : `<div class="head"><div><h1>🧠 Cerebro del libro</h1><p class="muted">Pon aquí <b>absolutamente todo</b> lo del libro: tu idea, tu historia, datos, apuntes, archivos, links de páginas y videos de YouTube, TikTok o Facebook (saco su letra), e investigaciones. Claude lo usa en todo lo que escribe y aconseja.</p></div>
+        <div class="row"><button data-a="go" data-to="${blink(b, 'ficha')}">📖 Ficha del libro</button><button class="pri" data-a="acomodarOpen">🪄 Acomodar mi base con Claude</button></div></div>`;
+  return head + brainHTML(b, c, false) + (c ? '' : brainChaptersHTML(b));
+};
+AFTER.cerebro = () => { const b = cur(); const c = Route.a ? chapterById(b, Route.a) : null; brainAfter(b, c); const s = $('#brCapSel'); if (s) s.onchange = () => go(blink(b, 'cerebro', s.value)); };
+function brainChaptersHTML(b) {
+  const rows = readingOrder(b).map(c => { const w = brainWords(b, c); const n = brainItems(b, c).length; return `<div class="crow" style="cursor:pointer" data-a="go" data-to="${blink(b, 'cerebro', c.id)}"><div class="grow" style="min-width:0"><b class="ctitle">${esc(chapterLabel(b, c))}</b><div class="tiny dim">${w ? `🧠 ${fmtN(w)} palabras de información${n ? ` · ${plural(n, 'archivo o link', 'archivos o links')}` : ''}${c.instructions ? ' · con instrucciones' : ''}` : 'Sin información todavía'}</div></div><span class="sm btn">Abrir cerebro →</span></div>`; }).join('');
+  return `<div class="panelbox" style="margin-top:16px"><h2>📚 Mini cerebro de cada capítulo</h2><p class="tiny dim" style="margin:0 0 8px">Si un capítulo necesita mucha información propia (o videos y links solo para él), ponla en su cerebro. También lo tienes a la mano dentro del editor (pestaña 🧠).</p><div class="clist">${rows || '<div class="tiny dim">Aún no hay capítulos.</div>'}</div></div>`;
+}
+function brainHTML(b, c, compact) {
+  const items = brainItems(b, c); const cid = c ? c.id : '';
+  const instr = c ? `<label class="f">📌 Instrucciones para este capítulo<textarea ${bindAttr(c, 'instructions')} style="min-height:${compact ? 70 : 90}px" placeholder="Qué debe lograr, qué debe incluir sí o sí, enfoque, extensión, ejemplos que quieres, lo que NO quieres…">${esc(c.instructions || '')}</textarea></label>`
+    : `<label class="f">📌 Instrucciones permanentes para Claude<textarea ${bindAttr(b.meta, 'instructions')} style="min-height:90px" placeholder="Reglas que debe seguir SIEMPRE: cómo hablarle al lector, qué evitar, cómo citar, qué tan técnico, ejemplos que te gustan…">${esc(b.meta?.instructions || '')}</textarea></label>`;
+  const itemsHTML = items.map(m => brainItemHTML(b, m, c)).join('');
+  const adds = `<div class="row" style="gap:6px"><button class="sm" data-a="brAddLink" data-c="${cid}">🔗 Link o video</button><button class="sm" data-a="brAddFiles" data-c="${cid}">⬆️ Archivos</button><button class="sm" data-a="brAddNote" data-c="${cid}">📝 Nota</button><button class="sm" data-a="brResearch" data-c="${cid}">🔎 Investigar con Claude</button>${c ? `<button class="sm" data-a="brPickMat" data-c="${cid}">🗃️ De mis materiales</button>` : ''}</div>`;
+  const actions = c
+    ? `<div class="row" style="gap:6px"><button class="pri sm" data-a="brWrite" data-c="${cid}">✍️ Escribir el capítulo con todo esto</button><button class="sm" data-a="brAdvice" data-c="${cid}">💡 Consejos para este capítulo</button></div>`
+    : `<div class="row" style="gap:6px"><button class="pri sm" data-a="brAdvice" data-c="">💡 Consejos para el libro</button><button class="sm" data-a="go" data-to="${blink(b, 'claude')}">🤖 Pedirle algo a Claude</button></div>`;
+  const big = `<label class="f">${c ? '🧠 Información de este capítulo' : '🧠 Todo sobre el libro'} <span class="tiny dim" id="brInfo" style="font-weight:400"></span>
+      <textarea id="brText" data-c="${cid}" style="min-height:${compact ? 220 : 380}px;font-size:14px;line-height:1.55" placeholder="${c ? 'Pega o escribe todo lo de este capítulo: apuntes, datos, historias, transcripciones, ideas sueltas… sin límite.' : 'Pega o escribe TODO: de qué va el libro, tu historia, para quién es, ideas, datos, conversaciones, apuntes, transcripciones… sin límite. Se guarda solo.'}"></textarea></label>`;
+  if (compact) return `<div class="brain compact">${instr}${big}${adds}<div class="col brlist" data-c="${cid}" style="gap:6px;margin-top:8px">${itemsHTML || '<div class="tiny dim">Sin archivos ni links en este capítulo.</div>'}</div><div style="margin-top:10px">${actions}</div><button class="sm" style="margin-top:8px" data-a="go" data-to="${blink(b, 'cerebro', cid)}">↗ Abrir el cerebro en grande</button></div>`;
+  return `<div class="grid2 brain">
+    <div class="col"><div class="panelbox">${instr}${big}<div class="row between"><span class="tiny dim">Se guarda solo${S.user ? ' y se sube a la nube' : ' (entra con tu cuenta para guardarlo en la nube)'}.</span><button class="sm" data-a="brDictate">🎙️ Dictar</button></div></div></div>
+    <div class="col"><div class="panelbox"><div class="row between"><h2>📎 Archivos, links, videos e investigaciones <span class="tiny dim">${items.length}</span></h2></div>${adds}
+      <div class="drop sm" id="brDrop" data-c="${cid}" style="margin-top:10px"><b>Arrastra aquí archivos</b><span class="tiny muted">PDF, Word, fotos, capturas, audios y videos (saco su texto o su voz)</span></div>
+      <div class="col brlist" data-c="${cid}" style="gap:6px;margin-top:10px">${itemsHTML || '<div class="tiny dim">Todavía nada. Agrega links, videos, archivos o pide una investigación.</div>'}</div></div>
+      <div class="panelbox"><h2>🤖 Usar este cerebro</h2>${actions}<span class="tiny dim">Claude lee: ${c ? 'este cerebro + el cerebro general + la ficha + la estructura + tus materiales relevantes' : 'el cerebro + la ficha + la estructura + los cerebros de capítulos + tus materiales'}.</span></div></div>
+  </div>`;
+}
+function brainItemHTML(b, m, c) {
+  const busy = ['pendiente', 'leyendo'].includes(m.status);
+  const sub = busy ? `<span style="color:var(--warn)"><span class="spin" style="width:11px;height:11px"></span> <span data-mprog="${m.id}">${esc(m.progress || 'en cola…')}</span></span>` : m.status === 'error' ? `<span style="color:var(--bad)">⚠️ ${esc(m.error || 'error')}</span>` : `${MAT_KINDS[m.kind]?.[1] || ''}${m.words ? ` · ${fmtN(m.words)} pal.` : ''}${m.platform ? ' · ' + esc(m.platform) : ''}`;
+  return `<div class="res small bitem" data-id="${m.id}"><div class="row nw" style="gap:8px"><span style="font-size:18px">${matIcon(m)}</span><div class="grow" style="min-width:0;cursor:pointer" data-a="go" data-to="${blink(b, 'materiales', m.id)}"><b class="cl1">${esc(m.name)}</b><div class="tiny dim cl1">${sub}</div></div>
+    ${m.status === 'error' && m.url ? `<button class="sm" data-a="brRetry" data-id="${m.id}" title="Reintentar">↻</button><button class="sm" data-a="brVideoFile" data-id="${m.id}" title="Subir el video o audio">⬆️</button>` : ''}
+    <button class="sm ${m.useAI ? 'ok' : ''}" data-a="matAI" data-id="${m.id}" title="${m.useAI ? 'Claude lo usa' : 'Claude no lo usa'}">🤖 ${m.useAI ? 'Sí' : 'No'}</button>
+    <button class="sm" data-a="brRemove" data-id="${m.id}" data-c="${c ? c.id : ''}" title="${c ? 'Quitar de este capítulo' : 'Borrar'}">✕</button></div></div>`;
+}
+const brSave = debounce(async (b, c, v) => { const m = brainMat(b, c); await setMatText(b, m, v); const i = $('#brInfo'); if (i) i.textContent = `· ${fmtN(m.words)} palabras · guardado ✔`; }, 900);
+async function brainAfter(b, c) {
+  const ta = $('#brText'); if (!ta) return; const m = brainMat(b, c, false);
+  ta.value = m ? await getMatText(b, m) : ''; const i = $('#brInfo'); if (i) i.textContent = m?.words ? `· ${fmtN(m.words)} palabras` : '';
+  ta.oninput = () => { BR_EDIT.on = true; if (i) i.textContent = '· guardando…'; brSave(b, c, ta.value); };
+  ta.onblur = () => { BR_EDIT.on = false; brSave.flush(); };
+  const drop = $('#brDrop'); if (drop) { ['dragover', 'dragenter'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('on'); })); ['dragleave', 'drop'].forEach(e => drop.addEventListener(e, () => drop.classList.remove('on'))); drop.addEventListener('drop', ev => { ev.preventDefault(); addMaterials(b, [...ev.dataTransfer.files], { chapterId: c?.id }); }); drop.onclick = () => ACT.brAddFiles(drop); }
+}
+const BR_EDIT = { on: false };
+LEAVE.push(() => { brSave.flush(); BR_EDIT.on = false; if (window._brRec) { window._brRec.stop(); window._brRec = null; } });
+const brCap = el => el?.dataset?.c ? chapterById(cur(), el.dataset.c) : null;
+function brRefresh() {
+  const b = cur(); if (!b) return;
+  $$('.brlist').forEach(box => { const c = box.dataset.c ? chapterById(b, box.dataset.c) : null; const items = brainItems(b, c); box.innerHTML = items.map(m => brainItemHTML(b, m, c)).join('') || `<div class="tiny dim">${c ? 'Sin archivos ni links en este capítulo.' : 'Todavía nada. Agrega links, videos, archivos o pide una investigación.'}</div>`; });
+  if (Route.view === 'materiales' && !Route.a) matGrid(b);
+}
+
+ACT.brAddFiles = async el => { const fs = await pickFiles({ multiple: true, accept: '*/*' }); if (fs.length) addMaterials(cur(), fs, { chapterId: brCap(el)?.id }); };
+ACT.brAddNote = async el => { const b = cur(), c = brCap(el); const t = await promptBox('Nota', '', { multiline: true, label: 'Pega o escribe cualquier texto (apuntes, una conversación, una transcripción, datos…).', ok: 'Guardar' }); if (!t) return; const m = { id: uid('m_'), name: t.trim().split('\n')[0].slice(0, 60) || 'Nota', kind: 'note', createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'listo', home: c?.id || null, chapterIds: c ? [c.id] : [] }; (b.materials ||= []).unshift(m); await setMatText(b, m, t); brRefresh(); toast('Nota guardada ✔', 'ok'); };
+ACT.brPickMat = async el => {
+  const b = cur(), c = brCap(el); if (!c) return; const mats = (b.materials || []).filter(m => !isBrain(m) && !(m.chapterIds || []).includes(c.id));
+  if (!mats.length) return toast('No hay más materiales. Súbelos aquí mismo.', 'err');
+  const bg = modal(`<h2>🗃️ Usar materiales en “${esc(c.title)}”</h2><div class="col" style="gap:6px;max-height:55vh;overflow:auto">${mats.map(m => `<label class="row nw res small" style="gap:8px"><input type="checkbox" value="${m.id}"> ${matIcon(m)} <b class="cl1">${esc(m.name)}</b><span class="tiny dim" style="margin-left:auto">${fmtN(m.words || 0)} pal.</span></label>`).join('')}</div><div class="acts"><button data-x="no">Cancelar</button><button class="pri" data-x="ok">Agregar</button></div>`);
+  bg.querySelector('[data-x=no]').onclick = () => bg.remove();
+  bg.querySelector('[data-x=ok]').onclick = () => { const ids = [...bg.querySelectorAll('input:checked')].map(x => x.value); for (const m of mats) if (ids.includes(m.id)) (m.chapterIds ||= []).push(c.id); touch(b); bg.remove(); brRefresh(); };
+};
+ACT.brRemove = async el => {
+  const b = cur(); const m = b.materials.find(x => x.id === el.dataset.id); if (!m) return; const cid = el.dataset.c;
+  if (cid && m.home !== cid) { m.chapterIds = (m.chapterIds || []).filter(x => x !== cid); touch(b); return brRefresh(); }
+  if (!await confirmBox(`¿Borrar “${esc(m.name)}”?`, { ok: 'Borrar' })) return;
+  if (m.fileId) await deleteFile(b, m.fileId); if (m.textPath && S.user) sb.storage.from(BUCKET).remove([m.textPath]).catch(() => { }); await IDB.del('texts', m.id).catch(() => { });
+  b.materials = b.materials.filter(x => x !== m); touch(b); brRefresh();
+};
+ACT.brDictate = el => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) return toast('Tu navegador no tiene dictado. Prueba con Chrome.', 'err');
+  const ta = $('#brText'); if (!ta) return;
+  if (window._brRec) { window._brRec.stop(); window._brRec = null; el.textContent = '🎙️ Dictar'; return; }
+  const r = new SR(); r.lang = (cur().meta?.language || 'es') === 'es' ? 'es-MX' : cur().meta.language; r.continuous = true; r.interimResults = false;
+  r.onresult = e => { for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) { ta.value += (ta.value && !/\s$/.test(ta.value) ? ' ' : '') + e.results[i][0].transcript.trim(); ta.dispatchEvent(new Event('input')); } };
+  r.onend = () => { if (window._brRec === r) { try { r.start(); } catch (e) { } } };
+  r.start(); window._brRec = r; el.textContent = '⏹️ Parar dictado';
+};
+ACT.brWrite = el => { const b = cur(), c = brCap(el); if (!c) return; if (Route.view !== 'cap') go(blink(b, 'cap', c.id)); setTimeout(() => (c.words || 0) > 20 ? ACT.edAI() : draftChapter(b, c), Route.view === 'cap' ? 0 : 400); };
+
+/* ---------- links: páginas web y videos (YouTube, TikTok, Facebook, Instagram) ---------- */
+function linkPlatform(u) {
+  try { const h = new URL(u).hostname.replace(/^www\.|^m\./, ''); if (/(^|\.)youtube\.com$|^youtu\.be$/.test(h)) return 'youtube'; if (/(^|\.)tiktok\.com$/.test(h)) return 'tiktok'; if (/(^|\.)facebook\.com$|^fb\.watch$|^fb\.com$/.test(h)) return 'facebook'; if (/(^|\.)instagram\.com$/.test(h)) return 'instagram'; if (/(^|\.)(x|twitter)\.com$/.test(h)) return 'x'; return 'web'; } catch (e) { return ''; }
+}
+function ytIdOf(u) { try { const x = new URL(u); if (x.hostname.endsWith('youtu.be')) return x.pathname.slice(1, 12); if (x.searchParams.get('v')) return x.searchParams.get('v').slice(0, 11); const m = x.pathname.match(/\/(shorts|embed|live|v)\/([\w-]{11})/); return m ? m[2] : ''; } catch (e) { return ''; } }
+const PLAT_LABEL = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook', instagram: 'Instagram', x: 'X', web: 'Página web' };
+ACT.brAddLink = async el => {
+  const b = cur(), c = brCap(el);
+  const v = await promptBox('🔗 Links de páginas o videos', '', { multiline: true, label: 'Pega uno o varios links (uno por línea): YouTube, TikTok, Facebook, Instagram o cualquier página. Saco la letra de los videos y el texto de las páginas para que Claude los use.', ok: 'Agregar' });
+  if (!v) return; const urls = [...new Set((v.match(/https?:\/\/[^\s<>"']+/g) || []).map(u => u.replace(/[),.]+$/, '')))];
+  if (!urls.length) return toast('No encontré ningún link (deben empezar con https://)', 'err');
+  for (const u of urls) addLink(b, u, { chapterId: c?.id });
+  brRefresh(); toast(`${plural(urls.length, 'link agregado', 'links agregados')}. Sacando su contenido…`, 'ok');
+};
+function addLink(b, url, { chapterId = null, name = '' } = {}) {
+  const p = linkPlatform(url); const video = ['youtube', 'tiktok', 'facebook', 'instagram', 'x'].includes(p);
+  const m = { id: uid('m_'), name: name || (video ? `${PLAT_LABEL[p]}: ` : '') + url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 70), url, kind: video ? 'video' : 'link', platform: PLAT_LABEL[p] || '', createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'pendiente', home: chapterId || null, chapterIds: chapterId ? [chapterId] : [] };
+  (b.materials ||= []).unshift(m); touch(b); LINKQ.push([b.id, m.id]); runLinkQueue(); return m;
+}
+const LINKQ = []; let linkBusy = false;
+async function runLinkQueue() {
+  if (linkBusy) return; linkBusy = true;
+  try { while (LINKQ.length) { const [bid, mid] = LINKQ.shift(); const b = S.libros[bid]; const m = b?.materials?.find(x => x.id === mid); if (m) await processLink(b, m); } } finally { linkBusy = false; }
+}
+function resumeLinkQueue() { for (const b of Object.values(S.libros)) for (const m of b.materials || []) if (m.url && ['pendiente', 'leyendo'].includes(m.status)) LINKQ.push([b.id, m.id]); if (LINKQ.length) runLinkQueue(); }
+async function callLibro(fn, payload, timeout = 150000) {
+  if (!S.user) throw new Error('Entra con tu cuenta (Configuración) para leer links desde el servidor.');
+  const { data } = await sb.auth.getSession(); const tok = data.session?.access_token;
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), timeout);
+  try { const r = await fetch(`${SB_URL}/functions/v1/${fn}`, { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, apikey: SB_KEY }, body: JSON.stringify(payload) }); let j = {}; try { j = await r.json(); } catch (e) { } if (!r.ok && !j.why) throw new Error(j.error || 'Error ' + r.status); return j; }
+  finally { clearTimeout(t); }
+}
+async function processLink(b, m) {
+  const prog = t => { m.progress = t; const el = $(`[data-mprog="${m.id}"]`); if (el) el.textContent = t; };
+  const lang = (b.meta?.language || 'es').slice(0, 2); const p = linkPlatform(m.url); const why = [];
+  m.status = 'leyendo'; delete m.error; prog('abriendo el link…');
+  let r = null, text = '';
+  const done = async (txt, info = {}) => {
+    const head = [info.title && `TÍTULO: ${info.title}`, info.author && `AUTOR/CANAL: ${info.author}`, `LINK: ${m.url}`, info.desc && `DESCRIPCIÓN: ${String(info.desc).slice(0, 3000)}`].filter(Boolean).join('\n');
+    if (info.title) m.name = (m.kind === 'video' ? `${PLAT_LABEL[p] || 'Video'}: ` : '') + info.title.slice(0, 90);
+    m.source = info.source || ''; await setMatText(b, m, `${head}\n\n${m.kind === 'video' ? 'TRANSCRIPCIÓN DEL VIDEO' : 'TEXTO DE LA PÁGINA'}:\n${txt}`); m.status = 'listo'; delete m.progress; touch(b); brRefresh();
+    toast(`${m.kind === 'video' ? '🎬 Letra del video lista' : '🔗 Página leída'}: ${m.name.slice(0, 50)} ✔`, 'ok');
+  };
+  try {
+    // 1) servidor
+    if (S.user) {
+      try {
+        if (p === 'youtube') { const id = ytIdOf(m.url); for (const fn of ['libro-diag', 'libro-yt']) { prog('buscando subtítulos…'); r = await callLibro(fn, { id, lang }).catch(e => ({ ok: false, why: e.message })); if (r?.ok && r.text) break; why.push(r?.why || ''); } }
+        else { prog(m.kind === 'video' ? 'buscando la letra del video…' : 'leyendo la página…'); r = await callLibro('libro', { action: 'transcript', url: m.url, lang, mode: 'media' }); }
+      } catch (e) { why.push(e.message); }
+      if (r?.ok && r.text) return await done(r.text, { ...r, source: r.platform === 'youtube' ? 'subtítulos de YouTube' : r.platform === 'web' ? 'página' : 'subtítulos' });
+      if (r?.ok && r.media_url) { prog('bajando el audio…'); const blob = await (await fetch(r.media_url)).blob(); text = await transcribeBlob(blob, prog); if (r.media_path) sb.storage.from(BUCKET).remove([r.media_path]).catch(() => { }); if (text) return await done(text, { ...r, source: 'voz transcrita' }); }
+      if (r && !r.ok && r.why) why.push(r.why);
+    }
+    // 2) tu computadora (puente de Claude Code con yt-dlp)
+    if (m.kind === 'video' && CC.ok && CC.info?.media) {
+      prog('tu computadora está bajando el video…');
+      const x = await ccFetch('/media', { method: 'POST', body: JSON.stringify({ url: m.url, lang }) }, 16 * 60 * 1000);
+      if (x.text) return await done(x.text, { ...x, source: 'subtítulos (yt-dlp)' });
+      if (x.file_url) { prog('recibiendo el audio…'); const fr = await fetch(x.file_url, { headers: { 'x-token': ccConf().token } }); const blob = await fr.blob(); text = await transcribeBlob(blob, prog); if (text) return await done(text, { ...x, source: 'voz transcrita' }); }
+    } else if (m.kind === 'video') why.push(CC.ok ? 'tu puente es la versión vieja (descarga el puente de libros)' : 'con el puente de Claude Code encendido lo saco de cualquier red');
+    throw new Error(why.filter(Boolean)[0] || 'no pude leer el link');
+  } catch (e) {
+    m.status = 'error'; m.error = (m.kind === 'video' ? 'No pude sacar la letra: ' : 'No pude leer la página: ') + e.message + (m.kind === 'video' ? '. Sube el video (⬆️) o pega su texto.' : ''); delete m.progress; touch(b); brRefresh();
+  }
+}
+ACT.brRetry = el => { const b = cur(); const m = b.materials.find(x => x.id === el.dataset.id); if (!m) return; m.status = 'pendiente'; LINKQ.push([b.id, m.id]); runLinkQueue(); brRefresh(); };
+ACT.brVideoFile = async el => {
+  const b = cur(); const m = b.materials.find(x => x.id === el.dataset.id); if (!m) return;
+  const [f] = await pickFiles({ multiple: false, accept: 'video/*,audio/*' }); if (!f) return;
+  m.status = 'leyendo'; m.progress = 'preparando…'; delete m.error; brRefresh();
+  try { const text = await transcribeBlob(f, t => { m.progress = t; const x = $(`[data-mprog="${m.id}"]`); if (x) x.textContent = t; }); await setMatText(b, m, `LINK: ${m.url}\n\nTRANSCRIPCIÓN DEL VIDEO:\n${text}`); m.status = 'listo'; m.source = 'voz transcrita'; }
+  catch (e) { m.status = 'error'; m.error = e.message; }
+  delete m.progress; touch(b); brRefresh();
+};
+
+/* ---------- voz → texto (Whisper): gratis en tu navegador, o con Fal.ai ---------- */
+const ASR_MODELS = { base: ['onnx-community/whisper-base', 'Rápido (≈80 MB, se baja una vez)'], small: ['onnx-community/whisper-small', 'Mejor calidad (≈250 MB, se baja una vez)'] };
+const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+function asrConf() { S.settings.asr ||= { engine: 'local', model: 'base' }; return S.settings.asr; }
+async function audioPCM(blob, onProg = () => { }) {
+  onProg('leyendo el audio…');
+  if (blob.size > 600e6) throw new Error('El archivo pesa más de 600 MB. Recórtalo o sube solo el audio.');
+  const AC = window.AudioContext || window.webkitAudioContext; const ac = new AC();
+  let buf; try { buf = await ac.decodeAudioData(await blob.arrayBuffer()); } catch (e) { throw new Error('No pude leer el audio de ese archivo (formato no compatible).'); } finally { ac.close?.(); }
+  const off = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+  const out = await off.startRendering(); return { pcm: out.getChannelData(0), seconds: buf.duration };
+}
+function pcmToWav(pcm, rate = 16000) {
+  const b = new ArrayBuffer(44 + pcm.length * 2); const v = new DataView(b); const w = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
+  return new Blob([b], { type: 'audio/wav' });
+}
+const ASR_WORKER_SRC = `
+let asr = null, cur = '';
+self.onmessage = async (e) => {
+  const { audio, model, lang, url, id } = e.data;
+  try {
+    if (!asr || cur !== model) {
+      const T = await import(url); T.env.allowLocalModels = false;
+      let device = 'wasm'; try { if (self.navigator.gpu && await self.navigator.gpu.requestAdapter()) device = 'webgpu'; } catch (_) {}
+      const opts = (d) => ({ device: d, dtype: d === 'webgpu' ? { encoder_model: 'fp32', decoder_model_merged: 'q4' } : 'q8', progress_callback: (p) => { if (p.status === 'progress' && p.total) self.postMessage({ id, type: 'load', pct: Math.round(p.loaded / p.total * 100), file: p.file }); } });
+      try { asr = await T.pipeline('automatic-speech-recognition', model, opts(device)); } catch (err) { if (device === 'wasm') throw err; asr = await T.pipeline('automatic-speech-recognition', model, opts('wasm')); }
+      cur = model;
+    }
+    const out = await asr(audio, { language: lang, task: 'transcribe', chunk_length_s: 30, stride_length_s: 5 });
+    self.postMessage({ id, type: 'done', text: (Array.isArray(out) ? out.map(o => o.text).join(' ') : out.text) || '' });
+  } catch (err) { self.postMessage({ id, type: 'error', error: String(err && err.message || err) }); }
+};`;
+let ASRW = null;
+function asrWorker() { if (!ASRW) ASRW = new Worker(URL.createObjectURL(new Blob([ASR_WORKER_SRC], { type: 'text/javascript' })), { type: 'module' }); return ASRW; }
+function asrRun(audio, model, lang, onLoad) {
+  return new Promise((ok, fail) => {
+    const w = asrWorker(); const id = Math.random().toString(36).slice(2);
+    const h = e => { const d = e.data; if (d.id !== id) return; if (d.type === 'load') onLoad(d.pct); if (d.type === 'done') { w.removeEventListener('message', h); ok(d.text); } if (d.type === 'error') { w.removeEventListener('message', h); fail(new Error(d.error)); } };
+    w.addEventListener('message', h); w.postMessage({ audio, model, lang, url: TJS_URL, id });
+  });
+}
+async function transcribeLocal(pcm, seconds, onProg, lang) {
+  const model = ASR_MODELS[asrConf().model]?.[0] || ASR_MODELS.base[0];
+  const CH = 16000 * 240; const parts = []; const n = Math.ceil(pcm.length / CH);
+  for (let i = 0; i < n; i++) {
+    const seg = pcm.slice(i * CH, Math.min(pcm.length, (i + 1) * CH));
+    onProg(n > 1 ? `transcribiendo ${i + 1}/${n} (${fmtDur(seconds)})…` : `transcribiendo (${fmtDur(seconds)})…`);
+    parts.push((await asrRun(seg, model, lang, pct => onProg(`preparando la voz a texto ${pct}% (solo la primera vez)…`))).trim());
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+async function transcribeFal(pcm, onProg, lang) {
+  if (!S.user || !S.keyStatus?.fal) throw new Error('sin llave de Fal.ai');
+  onProg('subiendo el audio…'); const path = `${S.user.id}/libros/_media/${uid('a_')}.wav`;
+  const up = await sb.storage.from(BUCKET).upload(path, pcmToWav(pcm), { contentType: 'audio/wav' }); if (up.error) throw up.error;
+  try {
+    const { data } = await sb.storage.from(BUCKET).createSignedUrl(path, 3600);
+    const q = await callFn('falSubmit', { app: 'fal-ai/whisper', input: { audio_url: data.signedUrl, task: 'transcribe', language: lang, chunk_level: 'segment' } });
+    for (let i = 0; i < 400; i++) { await sleep(3000); const st = await callFn('falStatus', { status_url: q.status_url }); onProg('Fal.ai transcribiendo… ' + (st.status || '')); if (st.status === 'COMPLETED') break; if (st.status === 'FAILED' || st.error) throw new Error(st.error || 'Fal.ai falló'); }
+    const res = await callFn('falResult', { response_url: q.response_url }); return String(res.text || '').trim();
+  } finally { sb.storage.from(BUCKET).remove([path]).catch(() => { }); }
+}
+async function transcribeBlob(blob, onProg = () => { }, lang = (cur()?.meta?.language || 'es').slice(0, 2)) {
+  const { pcm, seconds } = await audioPCM(blob, onProg);
+  if (pcm.length < 16000 * 0.5) throw new Error('El audio está vacío');
+  if (asrConf().engine === 'fal') { try { return await transcribeFal(pcm, onProg, lang); } catch (e) { toast('Fal.ai no pudo (' + e.message + '). Lo hago gratis en tu navegador.', 'err'); } }
+  const t = await transcribeLocal(pcm, seconds, onProg, lang); if (!t) throw new Error('No se entendió voz en el audio'); return t;
+}
+const fmtDur = s => { s = Math.round(s); const m = Math.floor(s / 60); return m ? `${m} min ${s % 60 ? (s % 60) + ' s' : ''}`.trim() : `${s} s`; };
+
+/* ---------- 🔎 investigar con Claude (internet) ---------- */
+ACT.brResearch = async el => {
+  const b = cur(), c = brCap(el);
+  const topic = await promptBox('🔎 ¿Qué investigo?', '', { multiline: true, label: `Dile a Claude qué buscar en internet${c ? ` para “${c.title}”` : ''}: datos, estudios, historia, ejemplos, estadísticas, opiniones de expertos… El informe con fuentes se guarda en el cerebro.`, ok: 'Investigar' });
+  if (!topic) return; research(b, topic, c);
+};
+async function research(b, topic, c = null) {
+  const m = { id: uid('m_'), name: '🔎 ' + topic.trim().split('\n')[0].slice(0, 70), kind: 'research', createdAt: Date.now(), tags: ['investigación'], note: '', useAI: true, status: 'leyendo', progress: 'Claude investigando en internet…', home: c?.id || null, chapterIds: c ? [c.id] : [] };
+  (b.materials ||= []).unshift(m); touch(b); brRefresh();
+  try {
+    const ctx = await bookContext(b, { materials: 8000, chapters: 0, current: c, brain: 20000, chapterBrain: 20000 });
+    const ask = `${ctx}\n\n=== INVESTIGACIÓN QUE PIDE EL AUTOR ===\n${topic}\n${c ? `(Es para el capítulo "${c.title}"${c.synopsis ? ': ' + c.synopsis : ''}.)\n` : ''}\nInvestiga en internet con búsquedas reales y lee las fuentes (estudios, sitios oficiales, expertos, medios serios). Entrega un informe en español, útil para escribir el libro:\n## Resumen\n## Hallazgos clave (con datos y cifras exactas, y de qué fuente sale cada uno)\n## Citas textuales útiles (entre comillas, con autor y fuente)\n## Ejemplos o historias que sirvan\n## Ideas para usarlo en el libro\n## Fuentes (lista: título — URL)\nNo inventes nada. Si algo no lo encontraste o no está confirmado, dilo.`;
+    let text = '', sources = [];
+    if (!usingCC() && !isPremium() && S.keyStatus?.anthropic) { const r = await callLibro('libro', { action: 'research', model: S.settings.model || DEFAULT_MODEL, max_tokens: 12000, messages: [{ role: 'user', content: ask }] }, 300000); if (r.error) throw new Error(r.error); text = r.text; sources = r.sources || []; }
+    else ({ text } = await ai(ask + (usingCC() ? '\n\nUsa tus herramientas WebSearch y WebFetch para buscar y leer.' : '\n\n(Usa la búsqueda web.)'), { title: '🔎 Investigando: ' + topic.slice(0, 40), max_tokens: 12000 }));
+    if (sources.length && !/fuentes/i.test(text.slice(-3000))) text += '\n\n## Fuentes\n' + sources.map(s => `- ${s.title || s.url} — ${s.url}`).join('\n');
+    await setMatText(b, m, `INVESTIGACIÓN: ${topic}\n\n${text.trim()}`); m.status = 'listo'; delete m.progress; touch(b); brRefresh();
+    toast('🔎 Investigación lista y guardada en el cerebro ✔', 'ok');
+  } catch (e) { m.status = 'error'; m.error = e.message; delete m.progress; touch(b); brRefresh(); }
+}
+
+/* ---------- 💡 consejos de Claude ---------- */
+ACT.brAdvice = el => busy(el, async () => {
+  const b = cur(), c = brCap(el);
+  const extra = await promptBox(c ? `💡 Consejos para “${c.title}”` : '💡 Consejos para el libro', '', { multiline: true, label: 'Opcional: pregúntale algo concreto (ej. “¿cómo lo hago más ameno?”, “¿qué le falta?”, “¿qué orden le doy?”).', ok: 'Pedir consejos' });
+  if (extra == null) return;
+  const ctx = await bookContext(b, { materials: 40000, chapters: c ? 12000 : 0, current: c, neighbors: !!c, query: extra, brain: 120000, chapterBrain: 150000 });
+  const { text } = await ai(`${ctx}\n\n=== LO QUE PIDE EL AUTOR ===\n${extra || (c ? 'Dame consejos para este capítulo.' : 'Dame consejos para mi libro.')}\n\nEres un editor de libros experto y honesto. Con TODO lo anterior (cerebro, instrucciones, materiales, estructura${c ? ' y texto del capítulo' : ''}), da consejos concretos y accionables en español:\n## Lo más importante ahora\n## Qué le falta o sobra\n## Estructura y orden\n## Ideas para hacerlo mejor (ejemplos concretos)\n## Qué investigar o conseguir\n## Siguiente paso recomendado\nSé específico (menciona capítulos, datos y materiales por su nombre). Nada genérico.`, { title: c ? 'Consejos: ' + c.title : 'Consejos para el libro', max_tokens: 6000 });
+  const bg = modal(`<h2>💡 Consejos de Claude${c ? ` · ${esc(c.title)}` : ''}</h2><div class="page preview" style="max-height:62vh;overflow:auto">${textToHtml(text)}</div>
+    <div class="acts"><button data-x="no">Cerrar</button><button data-x="copy">📋 Copiar</button><button class="pri" data-x="save">🧠 Guardar en el cerebro</button></div>`, { wide: true });
+  bg.querySelector('[data-x=no]').onclick = () => bg.remove();
+  bg.querySelector('[data-x=copy]').onclick = () => navigator.clipboard?.writeText(text).then(() => toast('Copiado'));
+  bg.querySelector('[data-x=save]').onclick = async () => { const m = { id: uid('m_'), name: '💡 Consejos' + (c ? ' · ' + c.title : '') + ' · ' + new Date().toLocaleDateString('es-MX'), kind: 'note', createdAt: Date.now(), tags: ['consejos'], note: '', useAI: false, status: 'listo', home: c?.id || null, chapterIds: c ? [c.id] : [] }; b.materials.unshift(m); await setMatText(b, m, text); bg.remove(); brRefresh(); toast('Guardado (Claude no lo usa como fuente; actívalo con 🤖 si quieres)', 'ok'); };
+}, 'Claude pensando…');
+
+/* ---------- lo que Claude lee del cerebro ---------- */
+async function brainContext(b, { current = null, brain = 60000, chapterBrain = 120000 } = {}) {
+  const L = []; const used = new Set();
+  if (b.meta?.instructions) L.push(`\nINSTRUCCIONES PERMANENTES DEL AUTOR (síguelas siempre):\n${b.meta.instructions}`);
+  const bm = brainMat(b, null, false);
+  if (bm && brain > 0) { const t = await getMatText(b, bm); if (t.trim()) { L.push(`\nCEREBRO DEL LIBRO (todo lo que el autor sabe y quiere del libro):\n${t.length > brain ? t.slice(0, brain) + '\n[…continúa; se recortó por espacio]' : t}`); used.add(bm.id); } }
+  if (current) {
+    if (current.instructions) L.push(`\nINSTRUCCIONES DEL AUTOR PARA "${current.title}" (obligatorias):\n${current.instructions}`);
+    let budget = chapterBrain; const parts = [];
+    const cb = brainMat(b, current, false); if (cb) { const t = await getMatText(b, cb); if (t.trim()) { const x = t.slice(0, budget); parts.push(`--- Información del autor para este capítulo ---\n${x}`); budget -= x.length; used.add(cb.id); } }
+    for (const m of brainItems(b, current)) { if (!m.useAI || !m.chars || budget < 500) continue; const t = await getMatText(b, m); const x = t.slice(0, budget); parts.push(`--- ${matIcon(m)} ${t.startsWith(m.name) ? MAT_KINDS[m.kind]?.[1] || 'Nota' : m.name}${m.url ? ' (' + m.url + ')' : ''}${m.note ? ' · nota: ' + m.note : ''} ---\n${x}${x.length < t.length ? '\n[…recortado]' : ''}`); budget -= x.length; used.add(m.id); }
+    if (parts.length) L.push(`\nCEREBRO DE ESTE CAPÍTULO ("${current.title}") — úsalo a fondo:\n${parts.join('\n\n')}`);
+  }
+  return { text: L.join('\n'), used };
+}
+
+/* ---------- pestaña 🧠 del editor ---------- */
+function edBrainTab(box, b, c) { box.innerHTML = brainHTML(b, c, true); brainAfter(b, c); }
+
+/* =====================================================================
+   🪄 ACOMODAR MI BASE CON CLAUDE
+   Subes o pegas la base del libro (uno o varios archivos, notas, todo junto)
+   y Claude reparte cada parte donde va: ficha, cerebro general, partes,
+   capítulos (texto ya escrito) y el cerebro de cada capítulo (notas, datos).
+   No se pierde nada: lo que Claude no ubique va al cerebro general.
+   ===================================================================== */
+function htmlToMd(html) {
+  const d = document.createElement('div'); d.innerHTML = cleanHtml(html); blockify(d); const out = [];
+  const walk = el => { for (const n of el.children) { const t = n.tagName; const tx = n.textContent.replace(/\s+/g, ' ').trim();
+    if (/^H[1-6]$/.test(t)) { if (tx) out.push('#'.repeat(Math.min(3, +t[1])) + ' ' + tx); }
+    else if (t === 'UL' || t === 'OL') { let i = 0; out.push([...n.querySelectorAll(':scope>li')].map(li => (t === 'UL' ? '- ' : `${++i}. `) + li.textContent.replace(/\s+/g, ' ').trim()).join('\n')); }
+    else if (t === 'BLOCKQUOTE') { if (tx) out.push('> ' + tx); }
+    else if (t === 'TABLE') out.push([...n.querySelectorAll('tr')].map(r => [...r.children].map(c => c.textContent.trim()).join(' | ')).join('\n'));
+    else if (t === 'DIV' || t === 'SECTION') walk(n);
+    else if (tx) out.push(tx); } };
+  walk(d); return out.join('\n\n');
+}
+/* parte el texto en bloques numerados (párrafos agrupados; los títulos van solos) */
+function makeBlocks(sources) {
+  const blocks = [];
+  const totalParas = sources.reduce((a, s) => a + String(s.text || '').split(/\n\s*\n/).length, 0);
+  const MAXB = totalParas > 1500 ? 1400 : totalParas > 700 ? 700 : 0; // libros enormes: agrupa párrafos para no pasarse
+  const isHead = p => /^#{1,3}\s/.test(p) || (/^\s*(cap[ií]tulo|chapter|parte|secci[oó]n|pr[oó]logo|introducci[oó]n|ep[ií]logo|conclusi[oó]n)\b/i.test(p) && p.length < 140) || (p.length < 70 && !/[.,;:]$/.test(p) && p === p.toUpperCase() && /\p{L}{3}/u.test(p));
+  for (const s of sources) {
+    const paras = String(s.text || '').replace(/\r/g, '').split(/\n\s*\n|\n(?=#{1,3}\s)/).flatMap(p => p.length > 2500 ? p.split(/\n/) : [p]).map(p => p.trim()).filter(Boolean);
+    let buf = [];
+    const flush = () => { if (buf.length) { blocks.push({ src: s.name, text: buf.join('\n\n') }); buf = []; } };
+    blocks.push({ src: s.name, text: `=== ${s.name} ===`, sep: true });
+    for (const p of paras) {
+      if (isHead(p)) { flush(); blocks.push({ src: s.name, text: p, head: true }); continue; }
+      if (!MAXB || buf.join('\n\n').length + p.length > MAXB) flush();
+      buf.push(p);
+    }
+    flush();
+  }
+  return blocks.map((x, i) => ({ ...x, n: i + 1 }));
+}
+function parseRefs(v, max) {
+  const out = new Set(); const s = Array.isArray(v) ? v.join(',') : String(v || '');
+  for (const part of s.split(/[,;\s]+/)) { const m = part.match(/^B?(\d+)(?:\s*[-–a]\s*B?(\d+))?$/i); if (!m) continue; const a = +m[1], z = m[2] ? +m[2] : a; for (let i = Math.max(1, Math.min(a, z)); i <= Math.min(max, Math.max(a, z)); i++) out.add(i); }
+  return [...out].sort((a, b) => a - b);
+}
+
+ACT.acomodarOpen = async () => {
+  const b0 = cur();
+  const books = Object.values(S.libros).filter(x => !x.archived && !x.deleted);
+  const bg = modal(`<h2>🪄 Acomodar mi base con Claude</h2>
+    <p class="small muted" style="margin-top:0">Sube o pega <b>todo</b> lo que ya tienes (borradores, notas, índices, ideas, transcripciones…). Claude lo lee y lo acomoda solo: la ficha, el cerebro del libro, las partes, los capítulos con su texto y el cerebro de cada capítulo. <b>No se pierde nada</b>: lo que no sepa dónde va, queda en el cerebro general.</p>
+    <label class="f">¿En qué libro?<select id="acB"><option value="">➕ Un libro nuevo</option>${books.map(x => `<option value="${x.id}" ${b0 && b0.id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+    <div class="row" style="gap:8px;align-items:center"><button class="sm" id="acFiles">⬆️ Elegir archivos</button><span class="tiny dim" id="acFl">Word, PDF, TXT, EPUB, PowerPoint, fotos, audios…</span></div>
+    <label class="f">…o pega aquí tu base<textarea id="acT" style="min-height:200px" placeholder="Pega lo que tengas, aunque esté desordenado."></textarea></label>
+    <label class="f">Indicaciones para Claude (opcional)<input id="acI" placeholder="Ej. quiero 12 capítulos en 3 partes; lo de mi historia va en la introducción…"></label>
+    <label class="row nw small" style="gap:8px"><input type="checkbox" id="acOver"> Reescribir también los datos de la ficha que ya tengas llenos</label>
+    <div class="acts"><button data-x="no">Cancelar</button><button class="pri" data-x="ok">🪄 Analizar con Claude</button></div>`, { wide: true });
+  let files = [];
+  bg.querySelector('#acFiles').onclick = async () => { const fs = await pickFiles({ multiple: true, accept: '*/*' }); if (fs.length) { files = fs; bg.querySelector('#acFl').textContent = fs.map(f => f.name).join(', '); } };
+  bg.querySelector('[data-x=no]').onclick = () => bg.remove();
+  bg.querySelector('[data-x=ok]').onclick = e => busy(e.target, async () => {
+    const pasted = bg.querySelector('#acT').value.trim(); if (!files.length && !pasted) return toast('Sube un archivo o pega tu base', 'err');
+    const opts = { bookId: bg.querySelector('#acB').value, extra: bg.querySelector('#acI').value.trim(), over: bg.querySelector('#acOver').checked };
+    const sources = [];
+    for (const f of files) {
+      const kind = kindOf(f); e.target.innerHTML = `<span class="spin"></span> Leyendo ${esc(f.name)}…`;
+      try {
+        let text = '';
+        if (kind === 'image') text = await ocrBlob(f);
+        else if (kind === 'audio' || kind === 'video') text = await transcribeBlob(f, t => { e.target.innerHTML = `<span class="spin"></span> ${esc(f.name)}: ${esc(t)}`; });
+        else { const r = await extractText(f, kind); text = r.html ? htmlToMd(r.html) : String(r.text || '').replace(/\[Página \d+\]\n?/g, ''); if (kind === 'pdf' && r.scanned) text = await ocrPdf(f, r.pages, () => { }); }
+        if (text.trim()) sources.push({ name: f.name, text, file: f });
+        else toast(`${f.name}: no encontré texto`, 'err');
+      } catch (er) { toast(`${f.name}: ${er.message}`, 'err'); }
+    }
+    if (pasted) sources.push({ name: 'Texto pegado', text: pasted });
+    if (!sources.length) return;
+    bg.remove(); await acomodar(sources, opts);
+  }, 'Leyendo…');
+};
+
+async function acomodar(sources, { bookId = '', extra = '', over = false } = {}) {
+  let b = bookId ? S.libros[bookId] : null;
+  const blocks = makeBlocks(sources); const N = blocks.length;
+  const total = blocks.reduce((a, x) => a + x.text.length, 0); const big = total > 380000;
+  const listing = blocks.map(x => x.sep ? `[B${x.n}] ${x.text}` : `[B${x.n}]${x.head ? ' (TÍTULO)' : ''} ${big && x.text.length > 600 ? x.text.slice(0, 600) + `… (${fmtN(countWords(x.text))} palabras)` : x.text}`).join('\n\n');
+  const ctx = b ? await bookContext(b, { materials: 0, chapters: 0, brain: 8000, chapterBrain: 0 }) : '(Es un libro nuevo: todavía no tiene nada.)';
+  const prompt = `Eres un editor de libros. El autor te da la BASE de su libro: material mezclado (texto ya escrito, notas, ideas, índices, datos, transcripciones…), partida en bloques numerados [B1]…[B${N}]. Tu trabajo: decidir DÓNDE VA cada bloque dentro de la app.
+
+LO QUE YA EXISTE DEL LIBRO:
+${ctx}
+
+${extra ? `INDICACIONES DEL AUTOR: ${extra}\n` : ''}
+BLOQUES:
+${listing}
+
+Responde SOLO con este JSON:
+{
+ "ficha": {"title":"","subtitle":"","author":"","genre":"","synopsis":"3-6 líneas","premise":"","goal":"qué se lleva el lector","audience":"","tone":"","voice":"","styleGuide":"reglas de estilo que se deducen","instructions":"instrucciones permanentes para quien escriba el libro, deducidas de lo que dice el autor"},
+ "kind": "novela|noficcion|manual|academico|memorias|cuentos|poesia|infantil",
+ "parts": [{"title":"Parte I: …"}],
+ "front": [{"role":"dedicatoria|epigrafe|prologo|prefacio|introduccion","title":"","synopsis":"","text":"B3-B5","brain":"B6","instructions":""}],
+ "chapters": [{"title":"","subtitle":"","synopsis":"2-4 líneas","part":0,"text":"B10-B18,B20","brain":"B19,B21","instructions":"lo que el autor pidió para ese capítulo"}],
+ "back": [{"role":"epilogo|conclusion|agradecimientos|autor|apendice","title":"","synopsis":"","text":"","brain":"","instructions":""}],
+ "general": "B1-B2,B40",
+ "summary": "2-4 líneas: cómo lo acomodaste y qué falta"
+}
+REGLAS:
+- "text" = bloques que YA son el texto escrito de ese capítulo (prosa lista para el lector). Van tal cual, en orden.
+- "brain" = bloques que son notas, ideas, datos, apuntes, esquemas, fuentes o transcripciones para escribir ese capítulo.
+- "general" = información de todo el libro (de qué trata, la historia del autor, público, ideas generales, índices…).
+- Cada bloque va en UN solo lugar. Los bloques "=== archivo ===" y los TÍTULOS de capítulo no hace falta asignarlos. Si dudas, va a "general".
+- Respeta el orden y los títulos que el autor ya trae; si no hay estructura clara, propón una buena con base en el contenido (crea capítulos aunque solo tengan "brain").
+- "part" es el índice (0, 1, …) de "parts" o null. Si no hacen falta partes, deja "parts": [].
+- En "ficha" deja "" lo que no se pueda deducir. No inventes datos.`;
+  const plan = await aiJSON(prompt, { title: '🪄 Acomodando tu base', max_tokens: 16000 });
+  if (!plan || typeof plan !== 'object') throw new Error('Claude no devolvió un plan');
+  return acomodarPreview(b, plan, blocks, sources, { over });
+}
+function acomodarPreview(b, plan, blocks, sources, { over }) {
+  const N = blocks.length; const used = new Set(); const words = refs => refs.reduce((a, i) => a + countWords(blocks[i - 1]?.text || ''), 0);
+  const norm1 = x => ({ ...x, textR: parseRefs(x.text, N), brainR: parseRefs(x.brain, N) });
+  const front = (plan.front || []).map(norm1), chs = (plan.chapters || []).map(norm1), back = (plan.back || []).map(norm1);
+  for (const x of [...front, ...chs, ...back]) { x.textR = x.textR.filter(i => !used.has(i) && used.add(i)); x.brainR = x.brainR.filter(i => !used.has(i) && used.add(i)); }
+  const gen = parseRefs(plan.general, N).filter(i => !used.has(i)); gen.forEach(i => used.add(i));
+  const orphan = blocks.filter(x => !used.has(x.n) && !x.sep && !x.head).map(x => x.n); const general = [...gen, ...orphan].sort((a, c) => a - c);
+  const row = (x, ic) => `<div class="crow"><div class="grow" style="min-width:0"><b class="ctitle">${ic} ${esc(x.title || FRONT[x.role] || BACK[x.role] || 'Sin título')}</b>${x.synopsis ? `<div class="tiny muted cl2">${esc(x.synopsis)}</div>` : ''}<div class="tiny dim">${x.textR.length ? `✍️ ${fmtN(words(x.textR))} palabras de texto` : 'sin texto aún'}${x.brainR.length ? ` · 🧠 ${fmtN(words(x.brainR))} palabras a su cerebro` : ''}${x.instructions ? ' · 📌 instrucciones' : ''}</div></div></div>`;
+  const parts = plan.parts || [];
+  const f = plan.ficha || {};
+  const bg = modal(`<h2>🪄 Así lo acomodaría Claude</h2>
+    ${plan.summary ? `<div class="alert info small">${esc(plan.summary)}</div>` : ''}
+    <div class="grid2" style="margin-top:10px"><div class="col" style="max-height:52vh;overflow:auto">
+      ${front.length ? `<h3>📜 Preliminares</h3>${front.map(x => row(x, '📜')).join('')}` : ''}
+      ${parts.length ? parts.map((p, i) => `<h3>📚 ${esc(p.title)}</h3>${chs.filter(x => x.part === i).map(x => row(x, '📖')).join('')}`).join('') + (chs.some(x => x.part == null || !parts[x.part]) ? `<h3>📖 Capítulos</h3>${chs.filter(x => x.part == null || !parts[x.part]).map(x => row(x, '📖')).join('')}` : '') : `<h3>📖 Capítulos</h3>${chs.map(x => row(x, '📖')).join('')}`}
+      ${back.length ? `<h3>🔚 Finales</h3>${back.map(x => row(x, '🔚')).join('')}` : ''}
+    </div><div class="col">
+      <div class="panelbox"><h3>🧠 Cerebro general</h3><div class="small">${fmtN(words(general))} palabras de información general${orphan.length ? ` (incluye ${orphan.length} bloques que Claude no ubicó)` : ''}.</div></div>
+      <div class="panelbox"><h3>📖 Ficha</h3><div class="tiny muted">${['title', 'subtitle', 'author', 'genre', 'synopsis', 'audience', 'tone', 'styleGuide', 'instructions'].filter(k => f[k]).map(k => `<div><b>${{ title: 'Título', subtitle: 'Subtítulo', author: 'Autor', genre: 'Tema', synopsis: 'Sinopsis', audience: 'Lector', tone: 'Tono', styleGuide: 'Estilo', instructions: 'Instrucciones' }[k]}:</b> ${esc(String(f[k]).slice(0, 160))}</div>`).join('') || 'Sin datos nuevos'}</div><span class="tiny dim">${over ? 'Se reemplazan los datos que ya tengas.' : 'Solo se llenan los datos vacíos.'}</span></div>
+      <div class="tiny dim">${b ? `Se agrega a “${esc(b.name)}”. Si un capítulo ya existe con el mismo título, se junta con él.` : 'Se crea un libro nuevo.'} Tus archivos originales se guardan en Materiales.</div>
+    </div></div>
+    <div class="acts"><button data-x="no">Cancelar</button><button class="pri" data-x="ok">✔ Acomodar así</button></div>`, { wide: true });
+  bg.querySelector('[data-x=no]').onclick = () => bg.remove();
+  bg.querySelector('[data-x=ok]').onclick = e => busy(e.target, async () => { const nb = await acomodarApply(b, plan, blocks, sources, { front, chs, back, general, over }); bg.remove(); go(blink(nb, 'estructura')); toast('🪄 Listo: tu base quedó acomodada ✔', 'ok'); }, 'Acomodando…');
+  return bg;
+}
+async function acomodarApply(b, plan, blocks, sources, { front, chs, back, general, over }) {
+  const f = plan.ficha || {}; const isNew = !b;
+  if (isNew) { b = newBook((f.title || '').trim() || sources[0]?.name?.replace(/\.\w+$/, '') || 'Mi libro', KINDS[plan.kind] ? plan.kind : 'noficcion'); S.libros[b.id] = b; }
+  b.meta ||= {}; b.parts ||= []; b.chapters ||= []; b.materials ||= [];
+  const put = (obj, k, v) => { v = String(v || '').trim(); if (v && (over || !String(obj[k] || '').trim())) obj[k] = v; };
+  if (!isNew) put(b, 'name', f.title); put(b, 'subtitle', f.subtitle); put(b, 'author', f.author);
+  for (const k of ['genre', 'synopsis', 'premise', 'goal', 'audience', 'tone', 'voice', 'styleGuide', 'instructions']) put(b.meta, k, f[k]);
+  const txt = refs => refs.map(i => blocks[i - 1]?.text || '').filter(Boolean).join('\n\n');
+  const partIds = (plan.parts || []).map(p => { const ex = b.parts.find(x => norm(x.title) === norm(p.title)); if (ex) return ex.id; const np = { id: uid('p_'), title: String(p.title || 'Parte') }; b.parts.push(np); return np.id; });
+  const place = async (x, kind) => {
+    const title = String(x.title || FRONT[x.role] || BACK[x.role] || 'Capítulo').trim();
+    let c = b.chapters.find(y => y.kind === kind && norm(y.title) === norm(title)) || (x.role ? b.chapters.find(y => y.kind === kind && y.role === x.role && !(y.words > 0)) : null);
+    if (!c) { c = newChapter({ title, kind, role: kind === 'chapter' ? undefined : (x.role || undefined) }); if (kind === 'front') b.chapters.splice(b.chapters.filter(y => y.kind === 'front').length ? b.chapters.map(y => y.kind).lastIndexOf('front') + 1 : 0, 0, c); else b.chapters.push(c); }
+    if (x.subtitle && !c.subtitle) c.subtitle = x.subtitle; if (x.synopsis && (over || !c.synopsis)) c.synopsis = x.synopsis;
+    if (x.instructions) c.instructions = (c.instructions ? c.instructions + '\n' : '') + x.instructions;
+    if (kind === 'chapter' && x.part != null && partIds[x.part]) c.partId = partIds[x.part];
+    const t = txt(x.textR); if (t) { const h = textToHtml(t.replace(/^#\s+.*\n+/, '')); c.html = (c.html && htmlToText(c.html).trim() ? c.html : '') + h; c.words = wordsOfHtml(c.html); if (c.status === 'idea') c.status = 'borrador'; }
+    const br = txt(x.brainR); if (br) { const m = brainMat(b, c); const prev = await getMatText(b, m); await setMatText(b, m, (prev ? prev + '\n\n' : '') + br); }
+  };
+  for (const x of front) await place(x, 'front');
+  for (const x of chs) await place(x, 'chapter');
+  for (const x of back) await place(x, 'back');
+  const g = txt(general); if (g) { const m = brainMat(b, null); const prev = await getMatText(b, m); await setMatText(b, m, (prev ? prev + '\n\n' : '') + `— Desde tu base (${new Date().toLocaleDateString('es-MX')}) —\n\n` + g); }
+  for (const s of sources) {
+    const m = { id: uid('m_'), name: '📥 Base: ' + s.name, kind: s.file ? kindOf(s.file) : 'note', createdAt: Date.now(), tags: ['base'], note: 'Archivo original de tu base (ya repartido en el libro; Claude no lo vuelve a leer para no duplicar).', useAI: false, status: 'listo', home: null, chapterIds: [] };
+    if (s.file && s.file.size < 48e6) { m.fileId = await addFile(b, s.file, { role: 'material', raw: true }); m.type = s.file.type; m.size = s.file.size; }
+    b.materials.push(m); await setMatText(b, m, s.text);
+  }
+  touch(b); renderSide(); return b;
+}
+
+/* =====================================================================
    ASISTENTE CLAUDE — chat con todo tu libro y tus materiales,
    y herramientas grandes: estructura, escribir capítulos en lote,
    coherencia, contraportada, títulos, “¿qué falta?”
    ===================================================================== */
 const AI_TOOLS = [
+  ['acomodar', '🪄', 'Acomodar mi base', 'Sube o pega lo que ya tienes y Claude lo reparte: ficha, cerebro, capítulos y el cerebro de cada uno.'],
+  ['advice', '💡', 'Consejos para el libro', 'Con todo tu cerebro y materiales: qué falta, qué mejorar y el siguiente paso.'],
+  ['research', '🔎', 'Investigar en internet', 'Claude busca y lee fuentes; el informe con links queda en el cerebro.'],
   ['outline', '🗂️', 'Crear la estructura', 'Índice completo con partes, capítulos y sinopsis, a partir de tu ficha y tus materiales.'],
   ['batch', '✍️', 'Escribir capítulos vacíos', 'Claude redacta uno por uno los capítulos que aún no tienen texto.'],
   ['gaps', '🔍', '¿Qué le falta al libro?', 'Compara tus materiales con lo escrito: temas sin cubrir, capítulos flojos, datos por verificar.'],
@@ -1795,7 +2344,7 @@ ACT.chatNote = async el => { const b = cur(); const t = chatText(el); const m = 
 ACT.chatIdea = el => { const b = cur(); (b.ideas ||= []).unshift({ id: uid('i_'), text: chatText(el).slice(0, 4000), done: false, at: Date.now() }); touch(b); toast('Guardado en Ideas ✔', 'ok'); };
 
 /* ---------------- herramientas grandes ---------------- */
-ACT.aiTool = el => { const k = el.dataset.k; ({ outline: () => ACT.aiOutline(el), batch: aiBatch, gaps: () => aiReport('gaps'), coherence: () => aiReport('coherence'), blurb: () => aiReport('blurb'), titles: () => aiReport('titles') })[k]?.(); };
+ACT.aiTool = el => { const k = el.dataset.k; ({ acomodar: () => ACT.acomodarOpen(), advice: () => ACT.brAdvice({ dataset: { c: '' } }), research: () => ACT.brResearch({ dataset: { c: '' } }), outline: () => ACT.aiOutline(el), batch: aiBatch, gaps: () => aiReport('gaps'), coherence: () => aiReport('coherence'), blurb: () => aiReport('blurb'), titles: () => aiReport('titles') })[k]?.(); };
 ACT.aiOutline = async el => {
   const b = cur(); const has = b.chapters.some(c => (c.words || 0) > 30);
   const how = await promptBox('Estructura con Claude', '', { multiline: true, label: 'Opcional: cuántos capítulos, partes, enfoque (ej. “12 capítulos en 3 partes, de lo básico a lo avanzado”). Usará tu ficha y materiales.', ok: 'Crear estructura' });
@@ -2506,6 +3055,12 @@ VIEWS.config = () => {
       </div>
     </div>
     <div class="col">
+      <div class="panelbox"><h2>🎙️ Voz a texto (videos y audios)</h2>
+        <p class="small muted" style="margin-top:0">Cuando un video no trae subtítulos, o subes un audio o video, saco lo que dicen con Whisper.</p>
+        <label class="f">¿Con qué?<select data-change="asrEngine"><option value="local" ${asrConf().engine !== 'fal' ? 'selected' : ''}>En tu navegador — gratis</option><option value="fal" ${asrConf().engine === 'fal' ? 'selected' : ''}>Fal.ai — más rápido (usa tu saldo de Fal)</option></select></label>
+        <label class="f">Calidad (en tu navegador)<select data-change="asrModel">${Object.entries(ASR_MODELS).map(([k, v]) => `<option value="${k}" ${asrConf().model === k ? 'selected' : ''}>${esc(v[1])}</option>`).join('')}</select></label>
+        <span class="tiny dim">La primera vez baja el modelo (queda guardado). En computadoras con buena tarjeta de video va mucho más rápido.</span>
+      </div>
       <div class="panelbox"><h2>✍️ Editor</h2>
         <div class="grid2"><label class="f">Tipografía<select data-change="edSet" data-k="font">${['Literata', 'EB Garamond', 'Merriweather', 'Crimson Pro', 'Libre Baskerville', 'Inter'].map(f => `<option ${st.editor?.font === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
         <label class="f">Tamaño<select data-change="edSet" data-k="size">${[16, 17, 18, 19, 20, 22, 24].map(n => `<option ${+st.editor?.size === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
@@ -2536,6 +3091,8 @@ ACT.syncNow = el => busy(el, async () => { await pullCloud(); render(); toast('S
 ACT.saveKey = el => { const v = $('#keyA').value.trim(); if (!v) return toast('Pega tu llave', 'err'); return busy(el, async () => { await callFn('setKey', { provider: 'anthropic', key: v }); $('#keyA').value = ''; await refreshKeyStatus(); toast('Llave guardada 🔐', 'ok'); render(); }, 'Guardando…'); };
 
 /* ---------- importar manuscrito ---------- */
+ACT.asrEngine = el => { asrConf().engine = el.value; saveSettings(); };
+ACT.asrModel = el => { asrConf().model = el.value; saveSettings(); };
 ACT.importMs = async () => {
   const [f] = await pickFiles({ multiple: false, accept: '.docx,.pdf,.txt,.md,.odt,.html,.epub,.rtf' }); if (!f) return;
   const t = toast('Leyendo ' + f.name + '…');
@@ -2611,7 +3168,7 @@ async function init() {
   try { await initAuth(); } catch (e) { console.warn(e); }
   if (S.settings.cc?.token) ccStartPolling();
   if (S.user) { await pullCloud(); await refreshKeyStatus(); render(); } else setSync('local', 'Solo en este dispositivo');
-  resumeMatQueue();
+  resumeMatQueue(); if (typeof resumeLinkQueue === 'function') resumeLinkQueue(); startLiveSync();
 }
 init();
 

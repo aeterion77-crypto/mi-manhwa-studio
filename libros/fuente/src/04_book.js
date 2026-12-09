@@ -4,7 +4,7 @@
 VIEWS.ficha = () => {
   const b = cur(); const m = b.meta;
   const f = (label, obj, path, ph = '', ta = false, help = '') => `<label class="f">${label}${ta ? `<textarea ${bindAttr(obj, path)} placeholder="${esc(ph)}">${esc(getPath(obj, path) || '')}</textarea>` : `<input ${bindAttr(obj, path)} value="${esc(getPath(obj, path) || '')}" placeholder="${esc(ph)}">`}${help ? `<span class="tiny dim" style="font-weight:400">${help}</span>` : ''}</label>`;
-  return `<div class="head"><div><h1>🧠 Ficha y cerebro</h1><p class="muted">Lo que aquí escribas lo usa Claude en todo el libro para que suene siempre igual.</p></div>
+  return `<div class="head"><div><h1>📖 Ficha del libro</h1><p class="muted">Datos, esencia y estilo. Claude lo usa en todo el libro para que suene siempre igual. Lo demás (todo tu material e información) va en el <a data-a="go" data-to="${blink(b, 'cerebro')}" style="cursor:pointer">🧠 Cerebro del libro</a>.</p></div>
     <div class="row"><button data-a="aiFicha">🤖 Completar con Claude</button></div></div>
   <div class="grid2">
     <div class="col">
@@ -23,7 +23,7 @@ VIEWS.ficha = () => {
       </div>
     </div>
     <div class="col">
-      <div class="panelbox"><h2>🧠 Cerebro del libro</h2>
+      <div class="panelbox"><h2>🧭 Esencia y estilo</h2>
         ${f('Sinopsis / de qué trata', m, 'synopsis', 'En 3 a 6 líneas…', true)}
         ${f('Premisa o idea central', m, 'premise', 'La idea que sostiene todo el libro', true)}
         ${f('Objetivo: qué se lleva el lector', m, 'goal', 'Al terminar, el lector podrá…', true)}
@@ -55,14 +55,14 @@ VIEWS.estructura = () => {
       <div class="grow" data-a="go" data-to="${blink(b, 'cap', c.id)}" style="cursor:pointer;min-width:0">
         <div class="row nw" style="gap:8px"><b class="ctitle">${n ? `<span class="cnum">${n}</span>` : ''}${esc(c.title || 'Sin título')}</b>${c.subtitle ? `<span class="tiny dim" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.subtitle)}</span>` : ''}</div>
         ${c.synopsis ? `<div class="tiny muted cl1">${esc(c.synopsis)}</div>` : ''}
-        <div class="row nw tiny dim" style="gap:10px;margin-top:3px"><span>${fmtN(c.words || 0)} pal.</span>${g ? `<span class="minibar"><i style="width:${Math.min(100, (c.words || 0) / g * 100)}%"></i></span><span>meta ${fmtN(g)}</span>` : ''}${(c.notes || '').trim() ? '<span>📝 notas</span>' : ''}</div>
+        <div class="row nw tiny dim" style="gap:10px;margin-top:3px"><span>${fmtN(c.words || 0)} pal.</span>${g ? `<span class="minibar"><i style="width:${Math.min(100, (c.words || 0) / g * 100)}%"></i></span><span>meta ${fmtN(g)}</span>` : ''}${(c.notes || '').trim() ? '<span>📝 notas</span>' : ''}${(() => { const w = brainWords(b, c); return w ? `<a class="brbadge" data-a="go" data-to="${blink(b, 'cerebro', c.id)}" title="Cerebro del capítulo">🧠 ${fmtN(w)}</a>` : ''; })()}</div>
       </div>
       <button class="sm chip-btn ${st.c}" data-a="cycleStatus" data-id="${c.id}" title="Cambiar estado">${st.l}</button>
       <button class="sm icon" data-a="capMenu" data-id="${c.id}" title="Opciones">⋯</button></div>`; };
   const parts = b.parts || [];
   const noPart = body.filter(c => !parts.some(p => p.id === c.partId));
   return `<div class="head"><div><h1>🗂️ Estructura</h1><p class="muted">${fmtN(w)} palabras · ${plural(body.length, 'capítulo', 'capítulos')} · ${fin} terminados · ≈ ${fmtN(Math.max(1, Math.round(w / 260)))} páginas · ${readMin(w)} min de lectura</p></div>
-    <div class="row"><button data-a="aiOutline">🤖 Crear o mejorar estructura con Claude</button><button data-a="addPart">＋ Parte</button><button class="pri" data-a="addCap">＋ Capítulo</button></div></div>
+    <div class="row"><button data-a="acomodarOpen">🪄 Acomodar mi base</button><button data-a="aiOutline">🤖 Crear o mejorar estructura con Claude</button><button data-a="addPart">＋ Parte</button><button class="pri" data-a="addCap">＋ Capítulo</button></div></div>
     <div class="sgroup"><div class="row between"><h3>📜 Preliminares</h3><button class="sm" data-a="addMatter" data-k="front">＋ Agregar</button></div><div class="clist" data-group="front">${ch.filter(c => c.kind === 'front').map(row).join('') || '<div class="tiny dim empty-s">Dedicatoria, prólogo, introducción…</div>'}</div></div>
     ${parts.length ? '' : `<div class="sgroup"><h3>📖 Capítulos</h3><div class="clist" data-group="body" data-part="">${noPart.map(row).join('') || '<div class="tiny dim empty-s">Aún no hay capítulos.</div>'}</div></div>`}
     ${parts.length ? `${noPart.length ? `<div class="sgroup"><h3>📖 Sin parte</h3><div class="clist" data-group="body" data-part="">${noPart.map(row).join('')}</div></div>` : ''}
@@ -101,6 +101,7 @@ function creditsHTML(b) { const m = b.meta; return `<p class="centro">${esc(b.na
 ACT.capMenu = async el => {
   const b = cur(); const c = chapterById(b, el.dataset.id);
   const v = await choiceBox(c.title || 'Capítulo', '', [
+    { label: '🧠 Abrir su cerebro (instrucciones, info, links, videos)', value: 'brain' },
     { label: '✏️ Renombrar', value: 'ren' }, { label: '📄 Duplicar', value: 'dup' },
     ...(c.kind === 'chapter' && b.parts?.length ? [{ label: '📚 Mover a otra parte', value: 'part' }] : []),
     { label: c.kind === 'chapter' ? '📜 Convertir en preliminar' : '📖 Convertir en capítulo', value: 'kind' },
@@ -108,6 +109,7 @@ ACT.capMenu = async el => {
     { label: '🔗 Unir con el siguiente', value: 'merge' },
     { label: '🎯 Meta de palabras', value: 'goal' },
     { label: '🗑 Borrar', value: 'del', cls: 'danger' }]);
+  if (v === 'brain') return go(blink(b, 'cerebro', c.id));
   if (!v) return;
   if (v === 'ren') { const t = await promptBox('Título del capítulo', c.title); if (t != null) c.title = t.trim(); }
   if (v === 'dup') { const d = { ...clone(c), id: uid('c_'), title: c.title + ' (copia)' }; b.chapters.splice(b.chapters.indexOf(c) + 1, 0, d); }
@@ -116,6 +118,6 @@ ACT.capMenu = async el => {
   if (v === 'goal') { const g = await promptBox('Meta de palabras de este capítulo', String(c.goal || ''), { label: 'Un capítulo típico tiene entre 2,000 y 5,000 palabras.' }); if (g != null) c.goal = Math.max(0, parseInt(g) || 0); }
   if (v === 'split') { const d = document.createElement('div'); d.innerHTML = c.html; const kids = [...d.children]; if (kids.length < 2) return toast('El capítulo es muy corto para dividirlo', 'err'); let at = kids.findIndex((k, i) => i >= kids.length / 2 && /^H[23]$/.test(k.tagName)); if (at < 1) at = Math.ceil(kids.length / 2); const second = kids.slice(at).map(k => k.outerHTML).join(''); const first = kids.slice(0, at).map(k => k.outerHTML).join(''); const firstH = kids[at].tagName.match(/^H/) ? kids[at].textContent : c.title + ' (2)'; c.html = first; c.words = wordsOfHtml(first); const n = newChapter({ ...clone(c), id: uid('c_'), title: firstH, html: second, words: wordsOfHtml(second), synopsis: '', notes: '' }); b.chapters.splice(b.chapters.indexOf(c) + 1, 0, n); toast('Capítulo dividido en dos', 'ok'); }
   if (v === 'merge') { const i = b.chapters.indexOf(c); const nx = b.chapters[i + 1]; if (!nx) return toast('No hay un capítulo siguiente', 'err'); if (!await confirmBox(`Se une “${esc(nx.title)}” al final de “${esc(c.title)}”.`, { ok: 'Unir', danger: false })) return; await saveVersion(b, c, 'antes de unir'); c.html += `<h2>${esc(nx.title)}</h2>` + nx.html; c.words = wordsOfHtml(c.html); b.chapters.splice(i + 1, 1); }
-  if (v === 'del') { if (!await confirmBox(`¿Borrar “${esc(c.title)}” y su texto (${fmtN(c.words)} palabras)?`, { ok: 'Borrar capítulo' })) return; await saveVersion(b, c, 'antes de borrar'); b.chapters = b.chapters.filter(x => x !== c); }
+  if (v === 'del') { if (!await confirmBox(`¿Borrar “${esc(c.title)}” y su texto (${fmtN(c.words)} palabras)?`, { ok: 'Borrar capítulo' })) return; await saveVersion(b, c, 'antes de borrar'); b.chapters = b.chapters.filter(x => x !== c); for (const m of b.materials || []) { if (m.home === c.id) { m.home = null; if (m.kind === 'brain') { m.kind = 'note'; m.name = 'Cerebro de “' + (c.title || 'capítulo') + '” (borrado)'; } } m.chapterIds = (m.chapterIds || []).filter(x => x !== c.id); } }
   touch(b); render();
 };

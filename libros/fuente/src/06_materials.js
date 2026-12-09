@@ -71,16 +71,16 @@ async function ocrPdf(file, pages, onProg) {
 }
 /* ---------- agregar materiales ---------- */
 const MATQ = []; let matBusy = false;
-async function addMaterials(b, files) {
+async function addMaterials(b, files, { chapterId = null } = {}) {
   if (!files.length) return;
   for (const f of files) {
     if (f.size > 48e6) toast(`${f.name}: pesa ${fmtBytes(f.size)}; se guarda en este dispositivo, pero la nube gratis acepta hasta 48 MB por archivo.`, 'err');
     const kind = kindOf(f);
     const fid = await addFile(b, f, { role: 'material', raw: kind !== 'image' });
-    const m = { id: uid('m_'), name: f.name || 'archivo', kind, type: f.type, size: f.size, fileId: fid, createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'pendiente', chars: 0, words: 0, excerpt: '' };
+    const m = { id: uid('m_'), name: f.name || 'archivo', kind, type: f.type, size: f.size, fileId: fid, createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'pendiente', chars: 0, words: 0, excerpt: '', home: chapterId || null, chapterIds: chapterId ? [chapterId] : [] };
     (b.materials ||= []).unshift(m); MATQ.push([b.id, m.id]);
   }
-  touch(b); if (Route.view === 'materiales') render(); toast(`${plural(files.length, 'archivo agregado', 'archivos agregados')}. Leyendo su contenido…`, 'ok');
+  touch(b); if (Route.view === 'materiales' && !Route.a) render(); if (typeof brRefresh === 'function') brRefresh(); toast(`${plural(files.length, 'archivo agregado', 'archivos agregados')}. Leyendo su contenido…`, 'ok');
   runMatQueue();
 }
 async function runMatQueue() {
@@ -95,29 +95,30 @@ async function runMatQueue() {
         const file = new File([blob], m.name, { type: m.type || blob.type });
         let r = { text: '' };
         if (m.kind === 'image') { r.text = await ocrBlob(blob, prog); m.ocr = true; }
-        else if (!['audio', 'video', 'other'].includes(m.kind)) r = await extractText(file, m.kind, prog);
+        else if (m.kind === 'audio' || m.kind === 'video') { r.text = await transcribeBlob(blob, prog); m.source = 'voz transcrita'; }
+        else if (m.kind !== 'other') r = await extractText(file, m.kind, prog);
         if (m.kind === 'pdf' && r.scanned) { m.scanned = true; if (r.pages <= 40) { r.text = await ocrPdf(file, r.pages, prog); m.ocr = true; } else m.note ||= 'PDF escaneado: usa “Leer texto (OCR)” para extraer su texto (puede tardar).'; }
         if (r.pages) m.pages = r.pages; if (r.html) await IDB.put('kv', 'mhtml:' + m.id, r.html);
         await setMatText(b, m, r.text || ''); m.status = 'listo';
       } catch (e) { m.status = 'error'; m.error = e.message; console.warn(e); }
       delete m.progress; touch(b);
-      if (Route.view === 'materiales' && Route.bid === bid) render();
+      if (Route.view === 'materiales' && Route.bid === bid && !Route.a) render(); else if (typeof brRefresh === 'function') brRefresh();
     }
   } finally { matBusy = false; }
 }
 /* reanudar materiales que quedaron a medias */
-function resumeMatQueue() { for (const b of Object.values(S.libros)) for (const m of b.materials || []) if (['pendiente', 'leyendo'].includes(m.status)) MATQ.push([b.id, m.id]); if (MATQ.length) runMatQueue(); }
+function resumeMatQueue() { for (const b of Object.values(S.libros)) for (const m of b.materials || []) if (['pendiente', 'leyendo'].includes(m.status)) { if (m.url) continue; if (m.kind === 'research' || !m.fileId) { m.status = 'error'; m.error = 'Se interrumpió. Vuelve a pedirlo.'; continue; } MATQ.push([b.id, m.id]); } if (MATQ.length) runMatQueue(); }
 
 /* ---------- vista de materiales ---------- */
 let MATF = { kind: '', q: '', tag: '' };
 VIEWS.materiales = () => {
   const b = cur(); if (Route.a) return matDetail(b, (b.materials || []).find(m => m.id === Route.a));
-  const mats = b.materials || []; const tags = [...new Set(mats.flatMap(m => m.tags || []))].sort();
+  const mats = (b.materials || []).filter(m => m.kind !== 'brain'); const tags = [...new Set(mats.flatMap(m => m.tags || []))].sort();
   const kinds = [...new Set(mats.map(m => m.kind))];
   const totalW = mats.reduce((a, m) => a + (m.words || 0), 0);
   return `<div class="head"><div><h1>🗃️ Materiales</h1><p class="muted">${plural(mats.length, 'material', 'materiales')} · ${fmtN(totalW)} palabras de investigación. Todo lo que marques con 🤖 lo puede leer Claude.</p></div>
-    <div class="row"><button data-a="matNote">🗒️ Nota</button><button data-a="matLink">🔗 Enlace</button><button data-a="matPaste">📋 Pegar captura</button><button class="pri" data-a="matUp">⬆️ Subir archivos</button></div></div>
-    <div class="drop" id="matDrop"><b>Arrastra aquí lo que sea</b><span class="small muted">PDF, Word, EPUB, PowerPoint, Excel, textos, capturas y fotos. El texto se extrae solo (las imágenes y PDFs escaneados con OCR gratis).</span></div>
+    <div class="row"><button data-a="matNote">🗒️ Nota</button><button data-a="matLink">🔗 Link o video</button><button data-a="brResearch">🔎 Investigar</button><button data-a="matPaste">📋 Pegar captura</button><button class="pri" data-a="matUp">⬆️ Subir archivos</button></div></div>
+    <div class="drop" id="matDrop"><b>Arrastra aquí lo que sea</b><span class="small muted">PDF, Word, EPUB, PowerPoint, Excel, textos, capturas, fotos, audios y videos. El texto se extrae solo (imágenes con OCR y la voz de audios/videos con Whisper, gratis).</span></div>
     ${mats.length ? `<div class="row" style="margin:14px 0 10px"><input id="matQ" placeholder="Buscar dentro de tus materiales…" value="${esc(MATF.q)}" style="max-width:360px">
       <div class="row" style="gap:6px"><button class="sm ${!MATF.kind ? 'pri' : ''}" data-a="matKind" data-k="">Todos</button>${kinds.map(k => `<button class="sm ${MATF.kind === k ? 'pri' : ''}" data-a="matKind" data-k="${k}">${MAT_KINDS[k][0]} ${MAT_KINDS[k][1]}</button>`).join('')}</div>
       ${tags.length ? `<select id="matTag" style="width:auto"><option value="">Todas las etiquetas</option>${tags.map(t => `<option ${MATF.tag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}</div>
@@ -133,11 +134,11 @@ AFTER.materiales = () => {
 };
 async function matGrid(b) {
   const g = $('#matGrid'); if (!g) return; const nq = norm(MATF.q);
-  const list = []; for (const m of b.materials || []) { if (MATF.kind && m.kind !== MATF.kind) continue; if (MATF.tag && !(m.tags || []).includes(MATF.tag)) continue; let snip = ''; if (nq) { const t = await getMatText(b, m); const nt = norm(t); const i = nt.indexOf(nq); if (i < 0 && !norm(m.name + ' ' + m.note).includes(nq)) continue; if (i >= 0) snip = t.slice(Math.max(0, i - 60), i + 160); } list.push({ m, snip }); }
+  const list = []; for (const m of b.materials || []) { if (m.kind === 'brain') continue; if (MATF.kind && m.kind !== MATF.kind) continue; if (MATF.tag && !(m.tags || []).includes(MATF.tag)) continue; let snip = ''; if (nq) { const t = await getMatText(b, m); const nt = norm(t); const i = nt.indexOf(nq); if (i < 0 && !norm(m.name + ' ' + m.note).includes(nq)) continue; if (i >= 0) snip = t.slice(Math.max(0, i - 60), i + 160); } list.push({ m, snip }); }
   g.innerHTML = list.map(({ m, snip }) => `<div class="mcardm" data-a="go" data-to="${blink(b, 'materiales', m.id)}">
     ${m.kind === 'image' ? `<div class="mthumb" data-fid="${m.fileId}"></div>` : `<div class="mthumb ic">${matIcon(m)}</div>`}
     <div class="body"><b class="cl2">${esc(m.name)}</b>
-      <span class="tiny dim">${MAT_KINDS[m.kind]?.[1] || ''}${m.pages ? ` · ${m.pages} pág.` : ''}${m.words ? ` · ${fmtN(m.words)} pal.` : ''}${m.size ? ` · ${fmtBytes(m.size)}` : ''}</span>
+      <span class="tiny dim">${MAT_KINDS[m.kind]?.[1] || ''}${m.platform ? ' · ' + esc(m.platform) : ''}${m.home ? ' · 🧠 ' + esc(chapterById(b, m.home)?.title || '') : ''}${m.pages ? ` · ${m.pages} pág.` : ''}${m.words ? ` · ${fmtN(m.words)} pal.` : ''}${m.size ? ` · ${fmtBytes(m.size)}` : ''}</span>
       ${m.status === 'leyendo' || m.status === 'pendiente' ? `<span class="tiny" style="color:var(--warn)"><span class="spin" style="width:11px;height:11px"></span> <span data-mprog="${m.id}">${esc(m.progress || 'en cola…')}</span></span>` : m.status === 'error' ? `<span class="tiny" style="color:var(--bad)">⚠️ ${esc(m.error || 'error')}</span>` : ''}
       <div class="tiny muted cl3">${esc(snip || m.note || m.excerpt || '')}</div>
       <div class="row" style="gap:4px">${(m.tags || []).map(t => `<span class="chip">${esc(t)}</span>`).join('')}<button class="sm ${m.useAI ? 'ok' : ''}" style="margin-left:auto" data-a="matAI" data-id="${m.id}" title="${m.useAI ? 'Claude lo usa' : 'Claude no lo usa'}">🤖 ${m.useAI ? 'Sí' : 'No'}</button></div></div></div>`).join('') || '<div class="empty" style="grid-column:1/-1">Nada coincide con tu búsqueda.</div>';
@@ -152,11 +153,12 @@ ACT.matPaste = async () => {
 };
 document.addEventListener('paste', e => { if (Route.view !== 'materiales' || Route.a || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return; const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); addMaterials(cur(), fs.map((f, i) => f.name && f.name !== 'image.png' ? f : new File([f], `captura_${Date.now()}_${i}.png`, { type: f.type }))); } });
 ACT.matNote = async () => { const b = cur(); const t = await promptBox('Nueva nota de investigación', '', { multiline: true, label: 'Pega o escribe cualquier texto: apuntes, una transcripción, datos, una entrevista…', ok: 'Guardar nota' }); if (!t) return; const name = await promptBox('Nombre de la nota', t.trim().split('\n')[0].slice(0, 60)) || 'Nota'; const m = { id: uid('m_'), name, kind: 'note', createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'listo' }; (b.materials ||= []).unshift(m); await setMatText(b, m, t); render(); };
-ACT.matLink = async () => { const b = cur(); const u = await promptBox('Enlace', 'https://', { label: 'Guarda una página de referencia. Para que Claude la lea, pega también su texto en la nota.' }); if (!u || u === 'https://') return; const t = await promptBox('Texto o resumen de esa página (opcional)', '', { multiline: true }); const m = { id: uid('m_'), name: u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80), url: u, kind: 'link', createdAt: Date.now(), tags: [], note: '', useAI: true, status: 'listo' }; (b.materials ||= []).unshift(m); await setMatText(b, m, t || ''); render(); };
+ACT.matLink = el => ACT.brAddLink(el);
 
 /* ---------- detalle de un material ---------- */
 function matDetail(b, m) {
   if (!m) { setTimeout(() => go(blink(b, 'materiales')), 0); return ''; }
+  if (m.kind === 'brain') { setTimeout(() => go(blink(b, 'cerebro', m.home || '')), 0); return ''; }
   const links = (b.chapters || []).filter(c => (m.chapterIds || []).includes(c.id));
   return `<div class="head"><div><button class="sm" data-a="go" data-to="${blink(b, 'materiales')}">← Materiales</button><h1 style="margin-top:10px">${matIcon(m)} ${esc(m.name)}</h1>
       <p class="muted small">${MAT_KINDS[m.kind]?.[1] || ''}${m.pages ? ` · ${m.pages} páginas` : ''}${m.words ? ` · ${fmtN(m.words)} palabras` : ''}${m.size ? ` · ${fmtBytes(m.size)}` : ''} · agregado ${fmtDate(m.createdAt)}${m.ocr ? ' · texto leído con OCR' : ''}</p></div>
@@ -228,22 +230,24 @@ ACT.matDo = el => busy(el, async () => {
 function chunkText(t, size = 1800) { const out = []; const paras = String(t).split(/\n\s*\n/); let buf = ''; for (const p of paras) { if ((buf + p).length > size && buf) { out.push(buf); buf = ''; } if (p.length > size * 1.5) { for (let i = 0; i < p.length; i += size) out.push(p.slice(i, i + size)); continue; } buf += (buf ? '\n\n' : '') + p; } if (buf) out.push(buf); return out; }
 const STOP = new Set('de la que el en y a los se del las un por con no una su para es al lo como mas o pero sus le ya fue este ha si porque esta son entre cuando muy sin sobre tambien me hasta hay donde quien desde todo nos durante todos uno les ni contra otros ese eso ante ellos e esto mi antes algunos que unos yo otro otras otra el tanto esa estos mucho quienes nada muchos cual poco ella estar estas algunas algo nosotros capitulo libro'.split(' '));
 const terms = q => norm(q).split(' ').filter(w => w.length > 2 && !STOP.has(w));
-async function bookContext(b, { materials = 40000, chapters = 10000, query = '', current = null, neighbors = false } = {}) {
+async function bookContext(b, { materials = 40000, chapters = 10000, query = '', current = null, neighbors = false, brain = null, chapterBrain = null } = {}) {
   const m = b.meta || {}; const L = [];
   L.push(`LIBRO: "${b.name}"${b.subtitle ? ' — ' + b.subtitle : ''}${b.author ? ' · autor: ' + b.author : ''}`);
   L.push(`Tipo: ${KINDS[b.kind]?.label || b.kind}${m.genre ? ' · género/tema: ' + m.genre : ''} · idioma: ${m.language || 'es'}`);
   for (const [k, l] of [['synopsis', 'Sinopsis'], ['premise', 'Premisa'], ['goal', 'Objetivo para el lector'], ['audience', 'Lector ideal'], ['tone', 'Tono'], ['voice', 'Voz narrativa'], ['styleGuide', 'GUÍA DE ESTILO (obligatoria)']]) if (m[k]) L.push(`${l}: ${m[k]}`);
+  const BR = await brainContext(b, { current, brain: brain ?? Math.max(30000, Math.min(150000, materials * 2)), chapterBrain: chapterBrain ?? Math.max(40000, Math.min(200000, materials * 3)) });
+  if (BR.text) L.push(BR.text);
   const order = readingOrder(b);
   L.push('\nESTRUCTURA DEL LIBRO:');
   let lastPart = null;
-  for (const c of order) { const p = partOf(b, c); if (p && p !== lastPart) { L.push(`  [${p.title}]`); lastPart = p; } L.push(`  - ${c.kind === 'front' ? '(preliminar) ' : c.kind === 'back' ? '(final) ' : ''}${chapterLabel(b, c)}${c.synopsis ? ': ' + c.synopsis : ''} [${c.words || 0} pal., ${STATUS[c.status]?.l || ''}]${current && c.id === current.id ? '  ← CAPÍTULO ACTUAL' : ''}`); }
+  for (const c of order) { const p = partOf(b, c); if (p && p !== lastPart) { L.push(`  [${p.title}]`); lastPart = p; } L.push(`  - ${c.kind === 'front' ? '(preliminar) ' : c.kind === 'back' ? '(final) ' : ''}${chapterLabel(b, c)}${c.synopsis ? ': ' + c.synopsis : ''}${c.instructions && !(current && c.id === current.id) ? ' {instrucciones: ' + c.instructions.slice(0, 300) + '}' : ''} [${c.words || 0} pal., ${STATUS[c.status]?.l || ''}]${current && c.id === current.id ? '  ← CAPÍTULO ACTUAL' : ''}`); }
   if ((b.entities || []).length) { L.push('\nFICHAS / GLOSARIO:'); let s = 0; for (const e of b.entities) { const line = `  - ${e.name} (${e.type}): ${String(e.description || '').slice(0, 400)}`; s += line.length; if (s > 12000) break; L.push(line); } }
   if (chapters > 0) {
     let budget = chapters; const pick = neighbors && current ? [order[order.indexOf(current) - 1], order[order.indexOf(current) + 1]].filter(Boolean) : [];
     if (pick.length) { L.push('\nCAPÍTULOS VECINOS (para continuidad):'); for (const c of pick) { const t = htmlToText(c.html); const part = t.length > budget / 2 ? (c === pick[0] ? '…' + t.slice(-budget / 2) : t.slice(0, budget / 2) + '…') : t; budget -= part.length; L.push(`### ${chapterLabel(b, c)}\n${part}`); } }
   }
   if (materials > 0) {
-    const mats = (b.materials || []).filter(x => x.useAI && x.chars);
+    const mats = (b.materials || []).filter(x => x.useAI && x.chars && !BR.used.has(x.id) && x.kind !== 'brain');
     if (mats.length) {
       const q = terms(query + ' ' + (current ? current.title + ' ' + (current.synopsis || '') : '')); let chunks = [];
       for (const mt of mats) { const t = await getMatText(b, mt); const pri = current && (mt.chapterIds || []).includes(current.id) ? 3 : 1; chunkText(t).forEach((ch, i) => { const nt = norm(ch); let sc = 0; for (const w of q) { const k = nt.split(w).length - 1; if (k) sc += 1 + Math.log(k); } chunks.push({ mt, i, ch, sc: sc * pri + (i === 0 ? 0.2 : 0) + (pri > 1 ? 1 : 0) }); }); }

@@ -19,14 +19,16 @@ async function ccPing() {
 }
 function ccStartPolling() { clearInterval(CC.timer); ccPing(); CC.timer = setInterval(() => { if (!document.hidden && ccConf().token) ccPing(); }, 20000); }
 const ccPill = () => `<button class="sm cc-pill ${CC.ok ? 'on' : ''}" data-a="ccOpen">🔌 Claude Code: ${CC.ok ? 'SÍ' : 'NO'}</button>`;
-const PUENTE_URL = 'https://aeterion77-crypto.github.io/mi-manhwa-studio/puente/puente-claude-code.mjs';
+const PUENTE_URL = 'https://aeterion77-crypto.github.io/mi-manhwa-studio/libros/puente/puente-libros.mjs';
+const PUENTE_BAT = 'https://aeterion77-crypto.github.io/mi-manhwa-studio/libros/puente/INICIAR%20PUENTE%20LIBROS%20(Windows).bat';
 ACT.ccOpen = () => {
   const cf = ccConf();
   const bg = modal(`<div class="row between"><h2>🔌 Conectar Claude Code</h2><span class="chip ${CC.ok ? 'ok' : ''}" id="ccSt">${CC.ok ? 'Conectado' : 'No conectado'}</span></div>
-    <p class="small">Es <b>el mismo puente</b> que usas con tu Manhwa Studio: si ya lo tienes corriendo, solo pega la misma llave. Con él, todo lo que le pides a Claude se hace solo, con tu plan, sin copiar y pegar.</p>
+    <p class="small">Con el puente, todo lo que le pides a Claude se hace solo, con tu plan, sin copiar y pegar. El <b>puente de libros</b> además deja que Claude <b>investigue en internet</b> y saca la letra de videos de <b>YouTube, TikTok, Facebook e Instagram</b>. Sirve también para tu Manhwa Studio.</p>
+    ${CC.ok && !CC.info?.media ? '<div class="alert small" style="border-color:var(--warn)">Tienes el puente viejo del Manhwa: funciona, pero sin internet ni videos. Cámbialo por el de libros (abajo).</div>' : ''}
     <ol class="small" style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:6px">
-      <li>En tu computadora con Claude Code, descarga el puente: <a class="btn sm pri" href="${PUENTE_URL}" download="puente-claude-code.mjs" target="_blank" rel="noopener">⬇️ puente-claude-code.mjs</a></li>
-      <li>Abre una terminal en esa carpeta y escribe <span class="kbd">node puente-claude-code.mjs</span> (o doble clic en <i>INICIAR PUENTE</i>).</li>
+      <li>Descarga el puente de libros <b>en la misma carpeta</b> donde tienes el del Manhwa (así usa la misma llave): <a class="btn sm pri" href="${PUENTE_URL}" download="puente-libros.mjs" target="_blank" rel="noopener">⬇️ puente-libros.mjs</a> <a class="btn sm" href="${PUENTE_BAT}" download target="_blank" rel="noopener">⬇️ Iniciador Windows</a></li>
+      <li>Cierra el puente viejo si está abierto. Abre una terminal en esa carpeta y escribe <span class="kbd">node puente-libros.mjs</span> (o doble clic en <i>INICIAR PUENTE LIBROS</i>).</li>
       <li>Pega abajo la <b>llave</b> que muestra la terminal y toca “Probar conexión”.</li>
     </ol>
     <div class="grid2"><label class="f">Dirección del puente<input id="ccUrl" value="${esc(cf.url)}"></label><label class="f">Llave del puente<input id="ccTok" value="${esc(cf.token || '')}" placeholder="la que muestra la terminal"></label></div>
