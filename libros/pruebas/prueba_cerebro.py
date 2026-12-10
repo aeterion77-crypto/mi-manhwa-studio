@@ -118,8 +118,9 @@ with sync_playwright() as p:
     import re
     BL = {int(m.group(1)): m.group(2) for m in re.finditer(r'\[B(\d+)\](?: \(TÍTULO\))? ([^\n]*)', bp)}
     find = lambda s: [k for k, v in BL.items() if s in v]
+    TIT = {int(m.group(1)) for m in re.finditer(r'\[B(\d+)\] \(TÍTULO\)', bp)}
     print('      bloques:', len(BL), {k: v[:40] for k, v in BL.items()})
-    body = [k for k, v in BL.items() if not v.startswith('===') and 'Capítulo' not in v and 'Kreider' not in v and 'noche' not in v]
+    body = [k for k, v in BL.items() if not v.startswith('===') and k not in TIT and 'Kreider' not in v and 'noche' not in v]
     plan = {'ficha': {'title': 'Dormir es poder', 'audience': 'Adultos que trabajan de noche', 'instructions': 'Citar estudios'}, 'kind': 'noficcion', 'parts': [],
             'front': [], 'chapters': [{'title': 'El sueño', 'synopsis': 's', 'part': None, 'text': 'B%d' % body[0], 'brain': '', 'instructions': ''}, {'title': 'La creatina', 'synopsis': 's', 'part': None, 'text': 'B%d' % body[1], 'brain': 'B%d' % find('Kreider')[0], 'instructions': 'citar a Kreider'}, {'title': 'El magnesio', 'synopsis': '', 'part': None, 'text': 'B%d' % body[2], 'brain': '', 'instructions': ''}],
             'back': [], 'general': 'B%d' % find('noche')[0], 'summary': 'Tres capítulos y la idea general al cerebro.'}

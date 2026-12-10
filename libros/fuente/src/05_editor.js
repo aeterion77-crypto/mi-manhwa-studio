@@ -16,7 +16,7 @@ VIEWS.cap = () => {
         <span class="chip">${c.kind === 'front' ? 'Preliminar' : c.kind === 'back' ? 'Final' : 'Capítulo ' + n}</span>
         <select class="sm" ${bindAttr(c, 'status')} data-onchange="saveSoonR" style="width:auto;min-height:34px;padding:4px 8px">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${c.status === k ? 'selected' : ''}>${v.l}</option>`).join('')}</select></div>
       <div class="row nw" style="gap:6px"><span class="small muted" id="edCount"></span>
-        <button class="sm" data-a="edListen" title="Escuchar este capítulo">🎧</button><button class="sm" data-a="edFind" title="Buscar y reemplazar">🔎</button><button class="sm" data-a="edVersions" title="Versiones guardadas">🕘</button><button class="sm" data-a="edFocus" title="Modo enfoque">🎯</button><button class="sm" data-a="edSide" title="Panel lateral">◧</button></div>
+        <button class="sm" data-a="kbToggle" title="Barra de acentos y símbolos">⌨️</button><button class="sm" data-a="edListen" title="Escuchar este capítulo">🎧</button><button class="sm" data-a="edFind" title="Buscar y reemplazar">🔎</button><button class="sm" data-a="edVersions" title="Versiones guardadas">🕘</button><button class="sm" data-a="edFocus" title="Modo enfoque">🎯</button><button class="sm" data-a="edSide" title="Panel lateral">◧</button></div>
     </div>
     <div class="edwrap">
       <div class="edmain">

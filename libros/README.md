@@ -11,10 +11,11 @@ Estudio para escribir libros profesionales con apoyo de Claude: capítulos y par
 - 🔗 **Links de videos**: YouTube (funciones `libro-diag` / `libro-yt`), TikTok/Facebook/páginas (función `libro`). Si el servidor no puede, el **puente de libros** (`puente/puente-libros.mjs`, con yt-dlp) lo saca desde tu computadora.
 - 🎙️ **Voz a texto**: Whisper gratis en el navegador (transformers.js) o Fal.ai.
 - ✏️ **Pedir cambios**: al final de cada capítulo (y botón ✏️ en la barra) escribes lo que quieres cambiar; Claude trabaja sobre tu texto, muestra antes/después y permite otro ajuste.
+- ⌨️ **Barra de escritura**: acentos, signos y símbolos fijos abajo; mantener una vocal para sus variantes; Ctrl+' + vocal; menú flotante al seleccionar (acentos de la palabra, mayúsculas, comillas, formato).
 - 🪄 **Acomodar mi base**: Claude reparte tu material en ficha, cerebro, capítulos y cerebros de capítulo.
 - ☁️ Guardado inmediato en la nube + aviso en tiempo real (tabla `libros_pulse`).
 - Código de las funciones del servidor en `servidor/`.
 
 ## Desarrollo
 El `index.html` se genera: edita `fuente/src/*.js`, `fuente/style.css` o `fuente/src/shell.html` y corre `bash fuente/build.sh`.
-Pruebas: `python3 pruebas/prueba_app.py`, `pruebas/prueba_cerebro.py` y `pruebas/prueba_cambios.py` (Playwright; sirve las librerías desde node_modules locales).
+Pruebas: `python3 pruebas/prueba_app.py`, `pruebas/prueba_cerebro.py`, `pruebas/prueba_cambios.py` y `pruebas/prueba_teclado.py` (Playwright; sirve las librerías desde node_modules locales).

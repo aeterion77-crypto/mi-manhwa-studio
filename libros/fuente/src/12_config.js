@@ -42,6 +42,8 @@ VIEWS.config = () => {
         <label class="f">Tamaño<select data-change="edSet" data-k="size">${[16, 17, 18, 19, 20, 22, 24].map(n => `<option ${+st.editor?.size === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
         <div class="grid2"><label class="f">Hoja<select data-change="edSet" data-k="paper">${[['oscuro', '🌙 Oscura'], ['sepia', '📜 Sepia'], ['claro', '☀️ Blanca']].map(([k, l]) => `<option value="${k}" ${st.editor?.paper === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="f">Ancho de línea<select data-change="edSet" data-k="width">${[[620, 'Angosto'], [720, 'Normal'], [860, 'Ancho']].map(([k, l]) => `<option value="${k}" ${+st.editor?.width === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+        <label class="f">⌨️ Barra de acentos y símbolos<select data-change="kbSet">${[['auto', 'En el editor y cuando escribes en cualquier campo'], ['always', 'Siempre visible'], ['off', 'Oculta (el menú al seleccionar también)']].map(([k, l]) => `<option value="${k}" ${kbMode() === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <span class="tiny dim">Tip: mantén presionada una vocal para ver sus acentos, o usa Ctrl + ' y luego la vocal. <a data-a="kbHelp" style="cursor:pointer">Ver atajos</a></span>
       </div>
       <div class="panelbox"><h2>📥 Importar manuscrito</h2><p class="small muted">¿Ya tienes el libro avanzado en Word, PDF o texto? Lo divido en capítulos automáticamente (por títulos o por “Capítulo X”).</p><button data-a="importMs">⬆️ Importar un manuscrito</button></div>
       <div class="panelbox"><h2>💾 Copia de seguridad</h2>
@@ -67,6 +69,7 @@ ACT.syncNow = el => busy(el, async () => { await pullCloud(); render(); toast('S
 ACT.saveKey = el => { const v = $('#keyA').value.trim(); if (!v) return toast('Pega tu llave', 'err'); return busy(el, async () => { await callFn('setKey', { provider: 'anthropic', key: v }); $('#keyA').value = ''; await refreshKeyStatus(); toast('Llave guardada 🔐', 'ok'); render(); }, 'Guardando…'); };
 
 /* ---------- importar manuscrito ---------- */
+ACT.kbSet = el => { S.settings.kbar = el.value; saveSettings(); kbRender(); };
 ACT.asrEngine = el => { asrConf().engine = el.value; saveSettings(); };
 ACT.asrModel = el => { asrConf().model = el.value; saveSettings(); };
 ACT.importMs = async () => {

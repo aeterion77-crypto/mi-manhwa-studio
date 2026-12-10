@@ -478,6 +478,7 @@ function render() {
   hydrateFiles($('#view'));
   const after = AFTER[Route.view]; if (after) try { after(); } catch (e) { console.error(e); }
   const key = Route.view + Route.bid + Route.a; if (key !== lastView) window.scrollTo({ top: 0 }); lastView = key;
+  if (typeof kbRender === 'function') { kbCloseSel(); kbClosePop(); kbRender(); }
 }
 window.addEventListener('hashchange', render);
 
